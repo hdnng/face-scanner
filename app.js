@@ -44,7 +44,7 @@ const matWire = new THREE.MeshBasicMaterial({ color: 0x3fe0d0, wireframe: true, 
 const matDots = new THREE.PointsMaterial({ color: 0x3fe0d0, size: 2.5, sizeAttenuation: false });
 const mesh = new THREE.Mesh(geo, matSkin);
 const dots = new THREE.Points(geo, matDots); dots.visible = false;
-const matHead = new THREE.MeshStandardMaterial({ color: 0xc89a80, roughness: 0.8 });
+const matHead = new THREE.MeshStandardMaterial({ color: 0xc89a80, roughness: 0.85 });
 const headGeo = new THREE.BufferGeometry();
 const head = new THREE.Mesh(headGeo, matHead); head.visible = false;
 scene.add(mesh, dots, head);
@@ -287,6 +287,20 @@ function bakeAtlas(keys, skin, S = 2048) {
       if (a > 0.03) drawTri(ctx, img, src(k, t), dst(t), a, a > 0.97 ? 1.5 : 0.6);
     }
   }
+  // the gap between the lips: paint it with a darkened lip colour instead of teeth or a light crease
+  const LIPS_IN = new Set([78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308, 191, 80, 81, 82, 13, 312, 311, 310, 415]);
+  const fctx = front.canvas.getContext('2d', { willReadFrequently: true }), lip = [0, 0, 0]; let ln = 0;
+  for (const i of [0, 17, 37, 267, 84, 314]) {
+    const x = Math.round(front.lm[i].x * front.canvas.width), y = Math.round(front.lm[i].y * front.canvas.height);
+    try { const d = fctx.getImageData(x - 1, y - 1, 3, 3).data; for (let j = 0; j < d.length; j += 4) { lip[0] += d[j]; lip[1] += d[j + 1]; lip[2] += d[j + 2]; ln++; } } catch {}
+  }
+  if (ln) {
+    ctx.fillStyle = `rgb(${lip.map(v => Math.round(v / ln * 0.72)).join(',')})`;
+    for (let t = 0; t < nt; t++) {
+      if (!ids(t).every(i => LIPS_IN.has(i))) continue;
+      const d = dst(t); ctx.beginPath(); d.forEach(([x, y], j) => (j ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); ctx.fill();
+    }
+  }
   // fade the outer rim of the face into the head's skin colour
   const fade = [1, 0.8, 0.55, 0.32, 0.15, 0.05], va = i => fade[BORDER_HOP[i]] || 0;
   ctx.fillStyle = `rgb(${skin.join(',')})`;
@@ -333,7 +347,7 @@ function buildHead(pts) {
     let x = 0, y = 0, z = 0; for (const n of nb[i]) { x += P[n * 3]; y += P[n * 3 + 1]; z += P[n * 3 + 2]; }
     const k = nb[i].size, w = 0.5; P[i * 3] += (x / k - P[i * 3]) * w; P[i * 3 + 1] += (y / k - P[i * 3 + 1]) * w; P[i * 3 + 2] += (z / k - P[i * 3 + 2]) * w;
   }
-  return { pos: new Float32Array(P), idx };
+  return { pos: new Float32Array(P), idx, ctr: ctr.toArray() };
 }
 
 /* ---------- shots ---------- */
@@ -503,7 +517,7 @@ async function fullScan() {
 
 /* ---------- build the model from all shots ---------- */
 function applyCurrent() {
-  setPositions(current.pts);
+  setPositions(current.disp || current.pts);
   const uv = geo.attributes.uv.array; for (let i = 0; i < N; i++) { uv[i * 2] = CANON_UV[i][0]; uv[i * 2 + 1] = CANON_UV[i][1]; }
   geo.attributes.uv.needsUpdate = true;
   if (matSkin.map && matSkin.map !== liveTex) matSkin.map.dispose();
@@ -528,6 +542,9 @@ function rebuild() {
   current = { pts, skin, atlas: bakeAtlas(keys, skin), head: null };
   setPositions(pts);
   current.head = buildHead(pts);
+  // tuck the face's outer rim slightly under the head surface so there is no ridge
+  const TUCK = [0.004, 0.0025, 0.0012, 0.0005], c = current.head.ctr;
+  current.disp = pts.map((v, i) => { const m = TUCK[BORDER_HOP[i]]; if (!m) return v; const d = sub(c, v), l = len(d) || 1; return v.map((x, k) => x + d[k] / l * m); });
   applyCurrent();
   renderMeas();
   ['dl', 'copy'].forEach(id => $(id).disabled = false);
@@ -582,7 +599,7 @@ function landmarksJSON() {
     points: current.pts.map(p => p.map(v => +v.toFixed(5))), uvs: CANON_UV.slice(0, N), triangles: TRI });
 }
 function objText() {
-  const p = current.pts; let s = '# Face scan, metres\nmtllib face.mtl\no Face\n';
+  const p = current.disp || current.pts; let s = '# Face scan, metres\nmtllib face.mtl\no Face\n';
   for (let i = 0; i < N; i++) s += `v ${p[i][0].toFixed(6)} ${p[i][1].toFixed(6)} ${p[i][2].toFixed(6)}\n`;
   for (let i = 0; i < N; i++) s += `vt ${CANON_UV[i][0]} ${CANON_UV[i][1]}\n`;
   s += 'usemtl Skin\ns 1\n';
