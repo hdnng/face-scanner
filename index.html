@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Face Scanner</title>
+<meta name="claude:search" content="A face scanner that turns a selfie into a 3D face mesh in the browser. Take or choose a photo, add more angles to refine it, rotate the textured model, read face proportions, and download the model as GLB and OBJ for Blender. Dark lab-style screen with a large 3D viewport and a teal scan grid.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/*
+VOICE: a calm scanning lab, precise and quiet, telling you exactly what to do next.
+IDEA: a 3D scanner booth: dark chamber, a glowing face mesh on a turntable, a readout panel beside it.
+PICTURE: the live Three.js viewport with the face mesh, filling most of the first screen.
+COLOUR and TYPE: deep ink chamber, teal scan light as accent, warm amber for the one action; Space Grotesk titles, Inter body.
+LAYOUT: title row, then viewport (left, large) and the step panel (right); stacks to viewport then steps under 860px.
+*/
+:root{color-scheme:light dark;--bg:light-dark(#eef2f3,#0b1114);--panel:light-dark(#ffffff,#121b20);--ink:light-dark(#0d1a1f,#e7f0f2);--mute:light-dark(#4f6168,#93a7ad);--line:light-dark(#d5dfe2,#22323a);--teal:light-dark(#0a8f8a,#3fe0d0);--amber:#ffb020;--stage:#081014}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Space Grotesk",Inter,sans-serif;margin:0;line-height:1.05;text-wrap:balance}
+h1{font-size:clamp(30px,4vw,44px)}h2{font-size:20px;margin-bottom:10px}
+.top{padding:20px max(4vw,16px) 8px;display:flex;flex-wrap:wrap;gap:6px 18px;align-items:baseline}
+.top p{margin:0;color:var(--mute)}
+.wrap{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:18px;padding:12px max(4vw,16px) 40px;max-width:1400px}
+.stage{position:relative;background:radial-gradient(ellipse at 50% 40%,#12303a 0,var(--stage) 70%);border-radius:18px;overflow:hidden;min-height:min(72vh,640px);border:1px solid var(--line)}
+.stage canvas{position:absolute;inset:0;width:100%!important;height:100%!important;touch-action:none}
+.hud{position:absolute;left:14px;right:14px;bottom:12px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;pointer-events:none}
+.hud>*{pointer-events:auto}
+.seg{display:flex;background:rgba(8,16,20,.75);border:1px solid #22414a;border-radius:12px;padding:3px}
+.seg button{background:none;border:0;color:#bcd3d8;font:600 14px Inter,sans-serif;padding:0 14px;min-height:40px;border-radius:9px;cursor:pointer}
+.seg button[aria-pressed=true]{background:#1d4b52;color:#fff}
+.status{color:#9fc4ca;font-size:14px;background:rgba(8,16,20,.75);padding:8px 12px;border-radius:10px;border:1px solid #22414a}
+.status b{color:#3fe0d0;font-weight:600}
+video.live{position:absolute;top:12px;right:12px;width:28%;max-width:180px;border-radius:10px;border:1px solid #2b5560;transform:scaleX(-1);display:none}
+.side{display:flex;flex-direction:column;gap:14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px}
+.steps{margin:0;padding-left:20px;color:var(--mute)}.steps li{margin:4px 0}.steps b{color:var(--ink)}
+.btns{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+.btn{appearance:none;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:600 15px Inter,sans-serif;min-height:46px;padding:0 18px;border-radius:12px;cursor:pointer;display:inline-flex;align-items:center;gap:8px}
+.btn.main{background:var(--amber);border-color:var(--amber);color:#1b1300}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn:focus-visible,.seg button:focus-visible{outline:3px solid var(--teal);outline-offset:2px}
+input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.shots{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.shots figure{margin:0;position:relative}
+.shots img{width:58px;height:58px;object-fit:cover;border-radius:10px;border:2px solid var(--line);display:block}
+.shots figure.bad img{border-color:#e5484d;opacity:.6}
+.shots button{position:absolute;top:-6px;right:-6px;width:24px;height:24px;border-radius:50%;border:0;background:#33454b;color:#fff;font-size:14px;line-height:24px;cursor:pointer;padding:0}
+.meas{width:100%;border-collapse:collapse;font-size:15px}
+.meas td{padding:7px 0;border-bottom:1px solid var(--line)}
+.meas td:last-child{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.meas td:nth-child(2){text-align:right;color:var(--mute);white-space:nowrap;padding-right:12px;font-variant-numeric:tabular-nums}
+.note{font-size:13px;color:var(--mute);margin:10px 0 0}
+.msg{font-size:14px;margin:10px 0 0;color:var(--mute)}.msg.err{color:#e5484d}
+.bar{height:6px;background:var(--line);border-radius:4px;overflow:hidden;margin-top:8px}.bar i{display:block;height:100%;width:0;background:var(--teal);transition:width .2s}
+@media(max-width:860px){.wrap{grid-template-columns:minmax(0,1fr)}.stage{min-height:58vh}}
+@media(prefers-reduced-motion:reduce){.bar i{transition:none}}
+</style>
+</head>
+<body>
+<header class="top"><h1>Face scanner</h1><p>Turn selfies into a 3D mesh of your face, then download it for Blender.</p></header>
+<main class="wrap">
+  <section class="stage" id="stage" aria-label="3D face view">
+    <video class="live" id="vid" playsinline muted></video>
+    <div class="hud">
+      <div class="seg" role="group" aria-label="View style">
+        <button data-v="skin" aria-pressed="true">Skin</button>
+        <button data-v="wire" aria-pressed="false">Wire</button>
+        <button data-v="dots" aria-pressed="false">Points</button>
+      </div>
+      <div class="status" id="status">Loading face AI…</div>
+    </div>
+  </section>
+  <aside class="side">
+    <div class="card">
+      <h2>1. Scan</h2>
+      <ol class="steps">
+        <li><b>Even light</b> on your face, no strong shadow or window behind you.</li>
+        <li><b>Glasses off</b>, hair off the forehead, neutral expression.</li>
+        <li>Hold the phone at <b>arm's length, eye level</b>, looking straight at it.</li>
+        <li>Optional: add 2 to 4 more shots turned <b>slightly</b> left and right to steady the shape.</li>
+      </ol>
+      <div class="btns">
+        <button class="btn main" id="snap" disabled>Take selfie</button>
+        <button class="btn" id="pick" disabled>Choose photo</button>
+        <button class="btn" id="liveBtn" disabled>Live camera</button>
+      </div>
+      <input type="file" id="fileCam" accept="image/*" capture="user">
+      <input type="file" id="fileLib" accept="image/*" multiple>
+      <div class="bar" id="bar" aria-hidden="true"><i></i></div>
+      <p class="msg" id="msg"></p>
+      <div class="shots" id="shots"></div>
+    </div>
+    <div class="card">
+      <h2>2. Your proportions</h2>
+      <table class="meas"><tbody id="meas"><tr><td colspan="3" style="color:var(--mute)">Measurements appear after your first scan.</td></tr></tbody></table>
+      <p class="note">Ratios are relative to the distance between your pupils. Centimetres assume a 6.3 cm pupil distance, the adult average; type your own if you know it:
+        <input id="ipd" type="number" inputmode="decimal" step="0.1" min="4.5" max="8" value="6.3" aria-label="Pupil distance in centimetres" style="width:5.5em;font:16px Inter;padding:4px 6px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)"> cm</p>
+    </div>
+    <div class="card">
+      <h2>3. Download</h2>
+      <p class="msg" style="margin-top:0">A .zip with <b>face.glb</b> (import in Blender: File, Import, glTF), <b>face.obj</b> with its texture, and <b>landmarks.json</b>.</p>
+      <div class="btns">
+        <button class="btn main" id="dl" disabled>Download model (.zip)</button>
+        <button class="btn" id="copy" disabled>Copy landmarks</button>
+      </div>
+      <p class="msg" id="dlmsg"></p>
+    </div>
+  </aside>
+</main>
+
+<script type="importmap">{"imports":{"three":"./lib/three.module.js","three/addons/":"./lib/addons/"}}</script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
