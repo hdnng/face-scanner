@@ -39,7 +39,7 @@ const geo = new THREE.BufferGeometry();
 geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 3), 3));
 geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(N * 2), 2));
 geo.setIndex(TRI);
-const matSkin = new THREE.MeshStandardMaterial({ color: 0x9fd8d2, roughness: 0.75, side: THREE.DoubleSide });
+const matSkin = new THREE.MeshStandardMaterial({ color: 0x9fd8d2, roughness: 0.75, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
 const matWire = new THREE.MeshBasicMaterial({ color: 0x3fe0d0, wireframe: true, transparent: true, opacity: 0.85 });
 const matDots = new THREE.PointsMaterial({ color: 0x3fe0d0, size: 2.5, sizeAttenuation: false });
 const mesh = new THREE.Mesh(geo, matSkin);
@@ -62,7 +62,7 @@ function fit() {
   controls.target.copy(s.center);
   const d = s.radius / Math.sin(THREE.MathUtils.degToRad(cam.fov / 2)) * 1.4;
   cam.position.set(s.center.x, s.center.y, s.center.z + d);
-  cam.near = d / 100; cam.far = d * 10; cam.updateProjectionMatrix();
+  cam.near = d / 20; cam.far = d * 10; controls.minDistance = d * 0.35; controls.maxDistance = d * 4; cam.updateProjectionMatrix();
 }
 function setView(v) {
   view = v;
@@ -320,14 +320,15 @@ function buildHead(pts) {
   const a = fw * 0.6, b = fh * 0.66, d = fw * 0.8;
   const cz = (pts[234][2] + pts[454][2]) / 2 - 0.3 * d;
   const ctr = new THREE.Vector3((pts[234][0] + pts[454][0]) / 2, (pts[10][1] + pts[152][1]) / 2 + fh * 0.1, cz);
-  const R = 48, L = 72, P = [], fixed = [];
+  const R = 48, L = 72, P = [], fixed = [], dirs = [];
   const face = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })); face.updateMatrixWorld();
   const ray = new THREE.Raycaster(), dir = new THREE.Vector3(), pt = new THREE.Vector3();
   const add = (th, ph) => {
     pt.set(Math.sin(th) * Math.sin(ph) * a, Math.cos(th) * b, Math.sin(th) * Math.cos(ph) * d).add(ctr);
     dir.copy(pt).sub(ctr).normalize(); ray.set(ctr, dir);
     const hit = Math.cos(ph) > 0 ? ray.intersectObject(face, false)[0] : null;
-    if (hit) { pt.copy(hit.point).addScaledVector(dir, -0.0008); fixed.push(true); } else fixed.push(false);
+    if (hit) { pt.copy(hit.point); fixed.push(true); } else fixed.push(false);
+    dirs.push(dir.x, dir.y, dir.z);
     P.push(pt.x, pt.y, pt.z);
   };
   add(0, 0);
@@ -340,6 +341,13 @@ function buildHead(pts) {
   // smooth the band around the face edge so the skull blends into it
   const nb = Array.from({ length: last + 1 }, () => new Set());
   for (let t = 0; t < idx.length; t += 3) for (let k = 0; k < 3; k++) { nb[idx[t + k]].add(idx[t + (k + 1) % 3]); nb[idx[t + k]].add(idx[t + (k + 2) % 3]); }
+  // skull points under the face sink deeper the further they are from the face edge, so the face always covers them
+  const deep = fixed.map(f => (f ? Infinity : 0)); let fr = deep.map((h, i) => (h === 0 ? i : -1)).filter(i => i >= 0);
+  for (let h = 1; fr.length; h++) { const nx = []; for (const i of fr) for (const n of nb[i]) if (deep[n] === Infinity) { deep[n] = h; nx.push(n); } fr = nx; }
+  for (let i = 0; i <= last; i++) if (fixed[i]) {
+    const m = Math.min(0.0006 + 0.004 * (deep[i] - 1), 0.02);
+    for (let k = 0; k < 3; k++) P[i * 3 + k] -= dirs[i * 3 + k] * m;
+  }
   const hop = fixed.map(f => (f ? 0 : Infinity)); let frontier = hop.map((h, i) => (h === 0 ? i : -1)).filter(i => i >= 0);
   for (let h = 1; h <= 9 && frontier.length; h++) { const nx = []; for (const i of frontier) for (const n of nb[i]) if (hop[n] === Infinity) { hop[n] = h; nx.push(n); } frontier = nx; }
   for (let it = 0; it < 40; it++) for (let i = 0; i <= last; i++) {
@@ -543,7 +551,7 @@ function rebuild() {
   setPositions(pts);
   current.head = buildHead(pts);
   // tuck the face's outer rim slightly under the head surface so there is no ridge
-  const TUCK = [0.004, 0.0025, 0.0012, 0.0005], c = current.head.ctr;
+  const TUCK = [0.0025, 0.0012, 0.0004], c = current.head.ctr;
   current.disp = pts.map((v, i) => { const m = TUCK[BORDER_HOP[i]]; if (!m) return v; const d = sub(c, v), l = len(d) || 1; return v.map((x, k) => x + d[k] / l * m); });
   applyCurrent();
   renderMeas();
