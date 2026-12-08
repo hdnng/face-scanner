@@ -170,31 +170,67 @@ function skinColor(key) {
   }
   return n ? [r / n, g / n, b / n].map(Math.round) : [200, 160, 135];
 }
+function drawTri(ctx, img, src, dst, alpha, grow = 1.5) {
+  const cx = (dst[0][0] + dst[1][0] + dst[2][0]) / 3, cy = (dst[0][1] + dst[1][1] + dst[2][1]) / 3;
+  const [[x0, y0], [x1, y1], [x2, y2]] = src, [[u0, v0], [u1, v1], [u2, v2]] = dst;
+  const den = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0); if (!den) return;
+  const a = ((u1 - u0) * (y2 - y0) - (u2 - u0) * (y1 - y0)) / den, c = ((u2 - u0) * (x1 - x0) - (u1 - u0) * (x2 - x0)) / den;
+  const b = ((v1 - v0) * (y2 - y0) - (v2 - v0) * (y1 - y0)) / den, d = ((v2 - v0) * (x1 - x0) - (v1 - v0) * (x2 - x0)) / den;
+  ctx.save(); ctx.globalAlpha = alpha; ctx.beginPath();
+  dst.forEach(([x, y], k) => { const dx = x - cx, dy = y - cy, l = Math.hypot(dx, dy) || 1, px = x + dx / l * grow, py = y + dy / l * grow; k ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+  ctx.closePath(); ctx.clip();
+  ctx.setTransform(a, b, c, d, u0 - a * x0 - c * y0, v0 - b * x0 - d * y0);
+  ctx.drawImage(img, 0, 0); ctx.restore();
+}
+// Mean colour of a view at central landmarks that every angle sees.
+const MID = [1, 4, 5, 6, 8, 9, 151, 168, 195, 197, 199, 200, 18, 175];
+function meanAt(k) {
+  const ctx = k.canvas.getContext('2d', { willReadFrequently: true }), m = [0, 0, 0]; let n = 0;
+  for (const i of MID) {
+    const x = Math.round(k.lm[i].x * k.canvas.width), y = Math.round(k.lm[i].y * k.canvas.height);
+    try { const d = ctx.getImageData(x - 4, y - 4, 9, 9).data; for (let j = 0; j < d.length; j += 4) { m[0] += d[j]; m[1] += d[j + 1]; m[2] += d[j + 2]; n++; } } catch {}
+  }
+  return n ? m.map(v => v / n) : null;
+}
+// Copy of a view with its colour scaled to match the front view.
+function matched(k, ref) {
+  const m = meanAt(k); if (!m || !ref) return k.canvas;
+  const g = m.map((v, i) => Math.min(1.5, Math.max(0.67, ref[i] / Math.max(v, 1))));
+  const c = document.createElement('canvas'); c.width = k.canvas.width; c.height = k.canvas.height;
+  const ctx = c.getContext('2d'); ctx.drawImage(k.canvas, 0, 0);
+  const im = ctx.getImageData(0, 0, c.width, c.height), d = im.data;
+  for (let j = 0; j < d.length; j += 4) { d[j] = d[j] * g[0]; d[j + 1] = d[j + 1] * g[1]; d[j + 2] = d[j + 2] * g[2]; }
+  ctx.putImageData(im, 0, 0); return c;
+}
 function bakeAtlas(keys, skin, S = 2048) {
   const c = document.createElement('canvas'); c.width = c.height = S; const ctx = c.getContext('2d');
   ctx.fillStyle = `rgb(${skin.join(',')})`; ctx.fillRect(0, 0, S, S);
   const front = keys.reduce((a, b) => (b.off < a.off ? b : a));
-  const area = (k, a, b, d) => { const W = k.canvas.width, H = k.canvas.height, l = k.lm;
-    return ((l[b].x - l[a].x) * W * (l[d].y - l[a].y) * H - (l[d].x - l[a].x) * W * (l[b].y - l[a].y) * H) / 2; };
+  const area = (k, a, b, d) => { const l = k.lm; return ((l[b].x - l[a].x) * (l[d].y - l[a].y) - (l[d].x - l[a].x) * (l[b].y - l[a].y)) * k.canvas.width * k.canvas.height / 2; };
   let sgn = 0; for (let t = 0; t < TRI.length; t += 3) sgn += area(front, TRI[t], TRI[t + 1], TRI[t + 2]); sgn = Math.sign(sgn) || 1;
-  for (let t = 0; t < TRI.length; t += 3) {
-    const ids = [TRI[t], TRI[t + 1], TRI[t + 2]];
-    let best = null, bs = 0;
-    for (const k of keys) { const s = area(k, ...ids) * sgn / (k.canvas.width * k.canvas.height); if (s > bs) { bs = s; best = k; } }
-    if (!best) continue;
-    const W = best.canvas.width, H = best.canvas.height;
-    const src = ids.map(i => [best.lm[i].x * W, best.lm[i].y * H]);
-    const dst = ids.map(i => [CANON_UV[i][0] * S, (1 - CANON_UV[i][1]) * S]);
-    const cx = (dst[0][0] + dst[1][0] + dst[2][0]) / 3, cy = (dst[0][1] + dst[1][1] + dst[2][1]) / 3;
-    const [[x0, y0], [x1, y1], [x2, y2]] = src, [[u0, v0], [u1, v1], [u2, v2]] = dst;
-    const den = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0); if (!den) continue;
-    const a = ((u1 - u0) * (y2 - y0) - (u2 - u0) * (y1 - y0)) / den, cc = ((u2 - u0) * (x1 - x0) - (u1 - u0) * (x2 - x0)) / den;
-    const b = ((v1 - v0) * (y2 - y0) - (v2 - v0) * (y1 - y0)) / den, d = ((v2 - v0) * (x1 - x0) - (v1 - v0) * (x2 - x0)) / den;
-    ctx.save(); ctx.beginPath();
-    dst.forEach(([x, y], j) => { const dx = x - cx, dy = y - cy, l = Math.hypot(dx, dy) || 1, px = x + dx / l * 1.5, py = y + dy / l * 1.5; j ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
-    ctx.closePath(); ctx.clip();
-    ctx.setTransform(a, b, cc, d, u0 - a * x0 - cc * y0, v0 - b * x0 - d * y0);
-    ctx.drawImage(best.canvas, 0, 0); ctx.restore();
+  const nt = TRI.length / 3, ids = t => [TRI[t * 3], TRI[t * 3 + 1], TRI[t * 3 + 2]];
+  const score = k => Array.from({ length: nt }, (_, t) => area(k, ...ids(t)) * sgn / (k.canvas.width * k.canvas.height));
+  const dst = t => ids(t).map(i => [CANON_UV[i][0] * S, (1 - CANON_UV[i][1]) * S]);
+  const src = (k, t) => { const W = k.canvas.width, H = k.canvas.height; return ids(t).map(i => [k.lm[i].x * W, k.lm[i].y * H]); };
+  const fs = score(front);
+  // 1) the front view everywhere it can see
+  for (let t = 0; t < nt; t++) if (fs[t] > 0) drawTri(ctx, front.canvas, src(front, t), dst(t), 1);
+  // 2) other views only where they see clearly better, faded in smoothly and colour-matched
+  const ref = meanAt(front);
+  const others = keys.filter(k => k !== front).sort((a, b) => a.off - b.off);
+  for (const k of others) {
+    const ks = score(k), w = new Float32Array(nt);
+    for (let t = 0; t < nt; t++) { if (ks[t] <= 0) continue; const r = fs[t] > 1e-9 ? ks[t] / fs[t] : 9; w[t] = Math.min(1, Math.max(0, (r - 1.3) / 1.2)); }
+    // smooth weights over neighbouring triangles (via shared vertices) so there are no hard edges
+    const vw = new Float32Array(N), vc = new Float32Array(N);
+    for (let t = 0; t < nt; t++) for (const i of ids(t)) { vw[i] += w[t]; vc[i]++; }
+    for (let i = 0; i < N; i++) vw[i] = vc[i] ? vw[i] / vc[i] : 0;
+    const img = matched(k, ref);
+    for (let t = 0; t < nt; t++) {
+      if (ks[t] <= 0) continue;
+      const a = ids(t).reduce((s, i) => s + vw[i], 0) / 3;
+      if (a > 0.03) drawTri(ctx, img, src(k, t), dst(t), a, a > 0.97 ? 1.5 : 0.6);
+    }
   }
   return c;
 }
