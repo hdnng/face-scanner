@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
-import { CANON_V, TRI, CANON_UV } from './mesh.js';
+import { CANON_V, TRI, CANON_UV } from './mesh.js?v=8';
 
 const $ = id => document.getElementById(id);
 const ui = { status: $('status'), msg: $('msg'), bar: $('bar').firstElementChild, shots: $('shots'), meas: $('meas'), dlmsg: $('dlmsg'), ipd: $('ipd') };
@@ -355,7 +355,11 @@ function buildHead(pts) {
     let x = 0, y = 0, z = 0; for (const n of nb[i]) { x += P[n * 3]; y += P[n * 3 + 1]; z += P[n * 3 + 2]; }
     const k = nb[i].size, w = 0.5; P[i * 3] += (x / k - P[i * 3]) * w; P[i * 3 + 1] += (y / k - P[i * 3 + 1]) * w; P[i * 3 + 2] += (z / k - P[i * 3 + 2]) * w;
   }
-  return { pos: new Float32Array(P), idx, ctr: ctr.toArray() };
+  // drop the skull's triangles that sit fully behind the face: the face covers them, and leaving them in
+  // lets them flicker through on phone GPUs
+  const keep = [];
+  for (let t = 0; t < idx.length; t += 3) { const a = idx[t], b = idx[t + 1], c = idx[t + 2]; if (!(deep[a] >= 2 && deep[b] >= 2 && deep[c] >= 2)) keep.push(a, b, c); }
+  return { pos: new Float32Array(P), idx: keep, ctr: ctr.toArray() };
 }
 
 /* ---------- shots ---------- */
