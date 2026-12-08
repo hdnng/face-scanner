@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
-import { CANON_V, TRI } from './mesh.js';
+import { CANON_V, TRI, CANON_UV } from './mesh.js';
 
 const $ = id => document.getElementById(id);
 const ui = { status: $('status'), msg: $('msg'), bar: $('bar').firstElementChild, shots: $('shots'), meas: $('meas'), dlmsg: $('dlmsg'), ipd: $('ipd') };
 const N = 468;
+const inFrame = (() => { try { return window.self !== window.top; } catch { return true; } })();
+let current = null, stream = null;
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const setStatus = (t, strong) => { ui.status.textContent = ''; if (strong) { const b = document.createElement('b'); b.textContent = strong + ' '; ui.status.append(b); } ui.status.append(t); };
 const say = (t, err) => { ui.msg.textContent = t; ui.msg.className = 'msg' + (err ? ' err' : ''); };
@@ -42,7 +44,11 @@ const matWire = new THREE.MeshBasicMaterial({ color: 0x3fe0d0, wireframe: true, 
 const matDots = new THREE.PointsMaterial({ color: 0x3fe0d0, size: 2.5, sizeAttenuation: false });
 const mesh = new THREE.Mesh(geo, matSkin);
 const dots = new THREE.Points(geo, matDots); dots.visible = false;
-scene.add(mesh, dots);
+const matHead = new THREE.MeshStandardMaterial({ color: 0xc89a80, roughness: 0.8 });
+const headGeo = new THREE.BufferGeometry();
+const head = new THREE.Mesh(headGeo, matHead); head.visible = false;
+scene.add(mesh, dots, head);
+let showHead = true;
 let view = 'skin';
 
 function setPositions(pts) {
@@ -52,7 +58,7 @@ function setPositions(pts) {
   geo.computeVertexNormals(); geo.computeBoundingSphere();
 }
 function fit() {
-  const s = geo.boundingSphere; if (!s) return;
+  const s = (head.visible && headGeo.boundingSphere) ? headGeo.boundingSphere : geo.boundingSphere; if (!s) return;
   controls.target.copy(s.center);
   const d = s.radius / Math.sin(THREE.MathUtils.degToRad(cam.fov / 2)) * 1.4;
   cam.position.set(s.center.x, s.center.y, s.center.z + d);
@@ -60,11 +66,14 @@ function fit() {
 }
 function setView(v) {
   view = v;
-  document.querySelectorAll('.seg button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === v)));
+  document.querySelectorAll('.seg button[data-v]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === v)));
   mesh.visible = v !== 'dots'; dots.visible = v === 'dots';
   mesh.material = v === 'wire' ? matWire : matSkin;
+  head.material = v === 'wire' ? matWire : matHead;
+  head.visible = !!(current && current.head && showHead && v !== 'dots' && !stream);
 }
-document.querySelectorAll('.seg button').forEach(b => b.addEventListener('click', () => setView(b.dataset.v)));
+document.querySelectorAll('.seg button[data-v]').forEach(b => b.addEventListener('click', () => setView(b.dataset.v)));
+$('headBtn').addEventListener('click', () => { showHead = !showHead; $('headBtn').setAttribute('aria-pressed', String(showHead)); setView(view); });
 
 const ro = new ResizeObserver(() => {
   const w = stage.clientWidth, h = stage.clientHeight;
@@ -100,8 +109,8 @@ async function initAI() {
     try { lmk = await FaceLandmarker.createFromOptions(fileset, opts('GPU')); }
     catch (e) { console.warn('GPU failed, using CPU', e); lmk = await FaceLandmarker.createFromOptions(fileset, opts('CPU')); }
     ui.bar.style.width = '100%';
-    setStatus('take a selfie to begin.', 'Ready:');
-    ['snap', 'pick', 'liveBtn'].forEach(id => $(id).disabled = false);
+    setStatus('press Full scan to begin.', 'Ready:');
+    ['full', 'snap', 'pick', 'liveBtn'].forEach(id => $(id).disabled = false);
   } catch (e) {
     console.error(e); setStatus('could not load.', 'Face AI');
     say('The face AI failed to load: ' + (e && e.message || e) + '. Try reloading the page.', true);
@@ -109,48 +118,136 @@ async function initAI() {
 }
 initAI();
 
+
 /* ---------- geometry helpers ---------- */
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const len = v => Math.hypot(v[0], v[1], v[2]);
 const dist = (a, b) => len(sub(a, b));
-function rotOf(matrixData) {
-  if (!matrixData) return null;
-  const m = new THREE.Matrix4().fromArray(matrixData), q = new THREE.Quaternion();
-  m.decompose(new THREE.Vector3(), q, new THREE.Vector3()); return q;
+const D = THREE.MathUtils.radToDeg;
+function rotOf(r) {
+  const m = r && r.facialTransformationMatrixes && r.facialTransformationMatrixes[0];
+  if (!m) return null;
+  const q = new THREE.Quaternion(); new THREE.Matrix4().fromArray(m.data).decompose(new THREE.Vector3(), q, new THREE.Vector3()); return q;
 }
+function angles(q) { if (!q) return { yaw: 0, pitch: 0 }; const e = new THREE.Euler().setFromQuaternion(q, 'YXZ'); return { yaw: D(e.y), pitch: D(e.x) }; }
+const ipdM = () => { const v = parseFloat(ui.ipd.value); return (v >= 4.5 && v <= 8 ? v : 6.3) / 100; };
+const copyLm = lm => lm.map(l => ({ x: l.x, y: l.y, z: l.z }));
 // Image landmarks -> centred, pupil-scaled 3D points in metres (x right, y up, z toward viewer).
-function normalize(lm, W, H, q, ipdM) {
+function normalize(lm, W, H, q) {
   let p = lm.map(l => [l.x * W, -l.y * H, -l.z * W]);
-  const c = [0, 0, 0]; for (let i = 0; i < N; i++) { c[0] += p[i][0]; c[1] += p[i][1]; c[2] += p[i][2]; }
-  c.forEach((v, k) => c[k] = v / N);
+  const c = [0, 0, 0]; for (let i = 0; i < N; i++) for (let k = 0; k < 3; k++) c[k] += p[i][k] / N;
   p = p.map(v => sub(v, c));
-  const s = ipdM / dist(p[468], p[473]);
+  const s = ipdM() / dist(p[468], p[473]);
   p = p.map(v => [v[0] * s, v[1] * s, v[2] * s]);
   let un = p;
   if (q) { const inv = q.clone().invert(), t = new THREE.Vector3(); un = p.map(v => t.set(v[0], v[1], v[2]).applyQuaternion(inv).toArray()); }
   return { raw: p, un };
 }
-function yawDeg(q) { if (!q) return 0; const e = new THREE.Euler().setFromQuaternion(q, 'YXZ'); return Math.abs(THREE.MathUtils.radToDeg(e.y)); }
+// Shape from a set of frames {lm,W,H,q}: un-rotate each, keep the version closest to the most frontal frame, average.
+function shapeFrom(frames) {
+  if (!frames.length) return [];
+  const ref = frames.reduce((a, b) => (b.off < a.off ? b : a));
+  const r = normalize(ref.lm, ref.W, ref.H, ref.q).un;
+  return frames.map(f => {
+    if (f === ref) return r;
+    const n = normalize(f.lm, f.W, f.H, f.q);
+    const err = p => p.reduce((t, v, i) => t + dist(v, r[i]), 0);
+    return err(n.un) <= err(n.raw) ? n.un : n.raw;
+  });
+}
+const avgPts = sets => sets[0].map((_, i) => [0, 1, 2].map(k => sets.reduce((t, p) => t + p[i][k], 0) / sets.length));
+function snap(src, W, H, max = 1280) {
+  const k = Math.min(1, max / Math.max(W, H)), c = document.createElement('canvas');
+  c.width = Math.round(W * k); c.height = Math.round(H * k); c.getContext('2d').drawImage(src, 0, 0, c.width, c.height); return c;
+}
+
+/* ---------- texture atlas: each triangle painted from the view that sees it best ---------- */
+function skinColor(key) {
+  const ctx = key.canvas.getContext('2d', { willReadFrequently: true }); let r = 0, g = 0, b = 0, n = 0;
+  for (const i of [50, 280, 205, 425, 101, 330]) {
+    const x = Math.round(key.lm[i].x * key.canvas.width), y = Math.round(key.lm[i].y * key.canvas.height);
+    try { const d = ctx.getImageData(x - 3, y - 3, 7, 7).data; for (let j = 0; j < d.length; j += 4) { r += d[j]; g += d[j + 1]; b += d[j + 2]; n++; } } catch {}
+  }
+  return n ? [r / n, g / n, b / n].map(Math.round) : [200, 160, 135];
+}
+function bakeAtlas(keys, skin, S = 2048) {
+  const c = document.createElement('canvas'); c.width = c.height = S; const ctx = c.getContext('2d');
+  ctx.fillStyle = `rgb(${skin.join(',')})`; ctx.fillRect(0, 0, S, S);
+  const front = keys.reduce((a, b) => (b.off < a.off ? b : a));
+  const area = (k, a, b, d) => { const W = k.canvas.width, H = k.canvas.height, l = k.lm;
+    return ((l[b].x - l[a].x) * W * (l[d].y - l[a].y) * H - (l[d].x - l[a].x) * W * (l[b].y - l[a].y) * H) / 2; };
+  let sgn = 0; for (let t = 0; t < TRI.length; t += 3) sgn += area(front, TRI[t], TRI[t + 1], TRI[t + 2]); sgn = Math.sign(sgn) || 1;
+  for (let t = 0; t < TRI.length; t += 3) {
+    const ids = [TRI[t], TRI[t + 1], TRI[t + 2]];
+    let best = null, bs = 0;
+    for (const k of keys) { const s = area(k, ...ids) * sgn / (k.canvas.width * k.canvas.height); if (s > bs) { bs = s; best = k; } }
+    if (!best) continue;
+    const W = best.canvas.width, H = best.canvas.height;
+    const src = ids.map(i => [best.lm[i].x * W, best.lm[i].y * H]);
+    const dst = ids.map(i => [CANON_UV[i][0] * S, (1 - CANON_UV[i][1]) * S]);
+    const cx = (dst[0][0] + dst[1][0] + dst[2][0]) / 3, cy = (dst[0][1] + dst[1][1] + dst[2][1]) / 3;
+    const [[x0, y0], [x1, y1], [x2, y2]] = src, [[u0, v0], [u1, v1], [u2, v2]] = dst;
+    const den = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0); if (!den) continue;
+    const a = ((u1 - u0) * (y2 - y0) - (u2 - u0) * (y1 - y0)) / den, cc = ((u2 - u0) * (x1 - x0) - (u1 - u0) * (x2 - x0)) / den;
+    const b = ((v1 - v0) * (y2 - y0) - (v2 - v0) * (y1 - y0)) / den, d = ((v2 - v0) * (x1 - x0) - (v1 - v0) * (x2 - x0)) / den;
+    ctx.save(); ctx.beginPath();
+    dst.forEach(([x, y], j) => { const dx = x - cx, dy = y - cy, l = Math.hypot(dx, dy) || 1, px = x + dx / l * 1.5, py = y + dy / l * 1.5; j ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+    ctx.closePath(); ctx.clip();
+    ctx.setTransform(a, b, cc, d, u0 - a * x0 - cc * y0, v0 - b * x0 - d * y0);
+    ctx.drawImage(best.canvas, 0, 0); ctx.restore();
+  }
+  return c;
+}
+
+/* ---------- full head: an egg-shaped skull that wraps tightly behind the scanned face ---------- */
+function buildHead(pts) {
+  const fw = dist(pts[234], pts[454]), fh = dist(pts[10], pts[152]);
+  const a = fw * 0.6, b = fh * 0.66, d = fw * 0.8;
+  const cz = (pts[234][2] + pts[454][2]) / 2 - 0.3 * d;
+  const ctr = new THREE.Vector3((pts[234][0] + pts[454][0]) / 2, (pts[10][1] + pts[152][1]) / 2 + fh * 0.1, cz);
+  const R = 48, L = 72, P = [], fixed = [];
+  const face = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })); face.updateMatrixWorld();
+  const ray = new THREE.Raycaster(), dir = new THREE.Vector3(), pt = new THREE.Vector3();
+  const add = (th, ph) => {
+    pt.set(Math.sin(th) * Math.sin(ph) * a, Math.cos(th) * b, Math.sin(th) * Math.cos(ph) * d).add(ctr);
+    dir.copy(pt).sub(ctr).normalize(); ray.set(ctr, dir);
+    const hit = Math.cos(ph) > 0 ? ray.intersectObject(face, false)[0] : null;
+    if (hit) { pt.copy(hit.point).addScaledVector(dir, -0.002); fixed.push(true); } else fixed.push(false);
+    P.push(pt.x, pt.y, pt.z);
+  };
+  add(0, 0);
+  for (let j = 1; j < R; j++) for (let i = 0; i < L; i++) add(Math.PI * j / R, 2 * Math.PI * i / L);
+  add(Math.PI, 0);
+  const last = P.length / 3 - 1, idx = [], V = (j, i) => 1 + (j - 1) * L + ((i + L) % L);
+  for (let i = 0; i < L; i++) idx.push(0, V(1, i), V(1, i + 1));
+  for (let j = 1; j < R - 1; j++) for (let i = 0; i < L; i++) idx.push(V(j, i), V(j + 1, i), V(j + 1, i + 1), V(j, i), V(j + 1, i + 1), V(j, i + 1));
+  for (let i = 0; i < L; i++) idx.push(last, V(R - 1, i + 1), V(R - 1, i));
+  // smooth the band around the face edge so the skull blends into it
+  const nb = Array.from({ length: last + 1 }, () => new Set());
+  for (let t = 0; t < idx.length; t += 3) for (let k = 0; k < 3; k++) { nb[idx[t + k]].add(idx[t + (k + 1) % 3]); nb[idx[t + k]].add(idx[t + (k + 2) % 3]); }
+  const hop = fixed.map(f => (f ? 0 : Infinity)); let frontier = hop.map((h, i) => (h === 0 ? i : -1)).filter(i => i >= 0);
+  for (let h = 1; h <= 9 && frontier.length; h++) { const nx = []; for (const i of frontier) for (const n of nb[i]) if (hop[n] === Infinity) { hop[n] = h; nx.push(n); } frontier = nx; }
+  for (let it = 0; it < 40; it++) for (let i = 0; i <= last; i++) {
+    if (!(hop[i] > 0 && hop[i] <= 9)) continue;
+    let x = 0, y = 0, z = 0; for (const n of nb[i]) { x += P[n * 3]; y += P[n * 3 + 1]; z += P[n * 3 + 2]; }
+    const k = nb[i].size, w = 0.5; P[i * 3] += (x / k - P[i * 3]) * w; P[i * 3 + 1] += (y / k - P[i * 3 + 1]) * w; P[i * 3 + 2] += (z / k - P[i * 3 + 2]) * w;
+  }
+  return { pos: new Float32Array(P), idx };
+}
 
 /* ---------- shots ---------- */
-const shots = []; // {thumb, canvas, lm, W, H, q, yaw}
-let current = null; // {pts (478 averaged metres), tex shot}
-const ipdM = () => { const v = parseFloat(ui.ipd.value); return (v >= 4.5 && v <= 8 ? v : 6.3) / 100; };
+// A shot: {thumb, keys:[{canvas,lm,off}], shapes:[pts478], label}
+const shots = [];
 
 async function loadImage(file) {
   const url = URL.createObjectURL(file);
-  try {
-    const img = new Image(); img.src = url; await img.decode();
-    const k = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
-    const cv = document.createElement('canvas'); cv.width = Math.round(img.naturalWidth * k); cv.height = Math.round(img.naturalHeight * k);
-    cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
-    return cv;
-  } finally { URL.revokeObjectURL(url); }
+  try { const img = new Image(); img.src = url; await img.decode(); return snap(img, img.naturalWidth, img.naturalHeight, 1600); }
+  finally { URL.revokeObjectURL(url); }
 }
+async function setMode(m) { if (lmk._mode !== m) { await lmk.setOptions({ runningMode: m }); lmk._mode = m; } }
 async function addFiles(files) {
   if (!lmk || !files.length) return;
-  stopLive();
-  if (lmk._mode !== 'IMAGE') { await lmk.setOptions({ runningMode: 'IMAGE' }); lmk._mode = 'IMAGE'; }
+  stopLive(); await setMode('IMAGE');
   let added = 0, missed = 0, failed = null;
   for (const f of files) {
     setStatus('your photo…', 'Scanning');
@@ -158,59 +255,188 @@ async function addFiles(files) {
       const cv = await loadImage(f);
       const r = lmk.detect(cv);
       if (!r.faceLandmarks || !r.faceLandmarks.length) { missed++; continue; }
-      const q = rotOf(r.facialTransformationMatrixes && r.facialTransformationMatrixes[0] && r.facialTransformationMatrixes[0].data);
-      shots.push({ thumb: cv.toDataURL('image/jpeg', 0.6), canvas: cv, lm: r.faceLandmarks[0], W: cv.width, H: cv.height, q, yaw: yawDeg(q) });
+      const q = rotOf(r), an = angles(q), off = Math.abs(an.yaw) + Math.abs(an.pitch), lm = copyLm(r.faceLandmarks[0]);
+      const fr = { lm, W: cv.width, H: cv.height, q, off };
+      shots.push({ thumb: cv.toDataURL('image/jpeg', 0.6), label: 'Photo', keys: [{ canvas: cv, lm, off }], shapes: off <= 40 ? shapeFrom([fr]) : [] });
       added++;
     } catch (e) { console.error(e); failed = e; }
   }
   rebuild();
   if (failed && !added) { say('Scanning failed in this browser: ' + (failed.message || failed) + '. Try Safari or Chrome with 3D graphics on.', true); return; }
   if (missed) say(missed === 1 && !added ? 'No face found in that photo. Try again with your whole face in frame and better light.' : `Added ${added}, skipped ${missed} photo${missed > 1 ? 's' : ''} where no face was found.`, !added);
-  else say(shots.length === 1 ? 'Scanned. Add 2 to 4 more shots turned slightly left and right to steady the shape, or download now.' : `Scanned ${shots.length} shots and averaged them.`);
-}
-function addLiveShot(avg, cv, q) {
-  shots.push({ thumb: cv.toDataURL('image/jpeg', 0.6), canvas: cv, lm: avg, W: cv.width, H: cv.height, q, yaw: yawDeg(q) });
-  rebuild(); say(`Captured. ${shots.length} shot${shots.length > 1 ? 's' : ''} in the scan.`);
+  else say('Scanned. For the best result use Full scan, which records every side of your face in one take.');
 }
 
+/* ---------- full scan session (live camera or recorded video) ---------- */
+class Session {
+  constructor() { this.bins = {}; this.frames = []; this.n = 0; }
+  add(r, src, W, H) {
+    if (!r.faceLandmarks || !r.faceLandmarks.length) return null;
+    this.n++;
+    const q = rotOf(r), an = angles(q), off = Math.abs(an.yaw) + Math.abs(an.pitch), lm = copyLm(r.faceLandmarks[0]);
+    if (off < 40 && this.frames.length < 600) this.frames.push({ lm, W, H, q, off });
+    const ay = Math.abs(an.yaw), ap = Math.abs(an.pitch);
+    let bin, score, ang;
+    if (ay < 8 && ap < 8) { bin = 'front'; score = -off; ang = 0; }
+    else if (ay >= ap && ay >= 15) { bin = an.yaw > 0 ? 'yawP' : 'yawN'; ang = ay; score = -Math.abs(ay - 35); }
+    else if (ap > ay && ap >= 12) { bin = an.pitch > 0 ? 'pitchP' : 'pitchN'; ang = ap; score = -Math.abs(ap - 25); }
+    if (bin && (!this.bins[bin] || score > this.bins[bin].score)) this.bins[bin] = { score, ang, off, lm, canvas: snap(src, W, H) };
+    return an;
+  }
+  build() {
+    const keys = Object.values(this.bins);
+    if (!this.frames.length || !keys.length) return null;
+    const sorted = [...this.frames].sort((x, y) => x.off - y.off);
+    let use = sorted.filter(f => f.off < 18); if (use.length < 10) use = sorted.slice(0, 20);
+    const step = Math.max(1, Math.floor(use.length / 60));
+    const front = this.bins.front || keys.reduce((a, b) => (b.off < a.off ? b : a));
+    return { thumb: front.canvas.toDataURL('image/jpeg', 0.6), label: 'Full scan', keys, shapes: shapeFrom(use.filter((_, i) => i % step === 0)) };
+  }
+}
+const STEPS = [
+  { t: 'Look straight at the camera', ok: s => s.bins.front && s.frames.filter(f => f.off < 18).length >= 25 },
+  { t: 'Slowly turn your head to one side', ok: s => (s.bins.yawP && s.bins.yawP.ang >= 28) || (s.bins.yawN && s.bins.yawN.ang >= 28) },
+  { t: 'Now slowly turn to the other side', ok: s => s.bins.yawP && s.bins.yawN && s.bins.yawP.ang >= 28 && s.bins.yawN.ang >= 28 },
+  { t: 'Tilt your chin up', ok: s => s.bins.pitchP || s.bins.pitchN, skip: 7000 },
+  { t: 'Now tilt your chin down', ok: s => s.bins.pitchP && s.bins.pitchN, skip: 7000 }
+];
+const prompt = $('prompt');
+const showPrompt = (t, i) => { prompt.hidden = !t; prompt.firstElementChild.textContent = t || ''; prompt.lastElementChild.textContent = i != null ? `Step ${i + 1} of ${STEPS.length}` : ''; };
+
+function finishSession(sess) {
+  const shot = sess.build();
+  if (!shot) { say('The scan did not catch your face clearly. Try again in better light, with your whole face in view.', true); rebuild(); return; }
+  shots.push(shot); rebuild();
+  const miss = ['yawP', 'yawN'].filter(b => !sess.bins[b]).length;
+  say(miss ? 'Scanned, but one side of your face was missed, so that side uses skin colour. Run Full scan again and turn a little further.' : 'Full scan done. Rotate the head to check it, then download.');
+}
+
+// Recorded video: works everywhere, including inside the Claude viewer.
+async function scanVideo(file) {
+  stopLive(); await setMode('VIDEO');
+  const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.preload = 'auto';
+  const url = URL.createObjectURL(file); v.src = url;
+  try {
+    await new Promise((ok, no) => { v.onloadeddata = ok; v.onerror = () => no(new Error('This video could not be opened.')); });
+    try { await v.play(); v.pause(); } catch {}
+    const dur = v.duration && isFinite(v.duration) ? v.duration : 10, step = Math.max(dur / 150, 1 / 20);
+    const sess = new Session(); let ts = performance.now();
+    for (let t = 0.05; t < dur; t += step) {
+      await new Promise(ok => { v.onseeked = ok; v.currentTime = t; });
+      ts += 50; sess.add(lmk.detectForVideo(v, ts), v, v.videoWidth, v.videoHeight);
+      const pc = Math.round(t / dur * 100); ui.bar.style.width = pc + '%'; setStatus(pc + '%', 'Reading video');
+    }
+    ui.bar.style.width = '100%';
+    if (!sess.n) { say('No face found in that video. Hold the phone at arm\'s length with your whole face in view.', true); rebuild(); return; }
+    setStatus('building your head…', 'Almost done:');
+    await new Promise(r => setTimeout(r, 30));
+    finishSession(sess);
+  } catch (e) { console.error(e); say('Could not read the video: ' + (e.message || e), true); rebuild(); }
+  finally { URL.revokeObjectURL(url); }
+}
+
+/* ---------- live camera (works when the page is hosted on its own site) ---------- */
+const vid = $('vid'); let liveTex = null, grab = null, lastT = -1, guided = null;
+async function startLive() {
+  if (stream) return true;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+  } catch (e) {
+    console.warn(e);
+    say('The camera is blocked here. Use Full scan, which records a short video with your camera app instead.', true);
+    return false;
+  }
+  vid.srcObject = stream; await vid.play(); vid.style.display = 'block';
+  await setMode('VIDEO');
+  liveTex = new THREE.VideoTexture(vid); liveTex.colorSpace = THREE.SRGBColorSpace;
+  matSkin.map = liveTex; matSkin.color.set(0xffffff); matSkin.needsUpdate = true; head.visible = false;
+  $('liveBtn').textContent = 'Stop camera';
+  let fitted = false;
+  const tick = () => {
+    if (!stream) return;
+    if (vid.readyState >= 2 && vid.currentTime !== lastT) {
+      lastT = vid.currentTime;
+      const W = vid.videoWidth, H = vid.videoHeight;
+      const r = lmk.detectForVideo(vid, performance.now());
+      if (r.faceLandmarks && r.faceLandmarks.length) {
+        const lm = r.faceLandmarks[0];
+        setPositions(normalize(lm, W, H, null).raw);
+        const uv = geo.attributes.uv.array; for (let i = 0; i < N; i++) { uv[i * 2] = lm[i].x; uv[i * 2 + 1] = 1 - lm[i].y; }
+        geo.attributes.uv.needsUpdate = true;
+        if (!fitted) { fit(); fitted = true; if (view === 'wire') setView('skin'); }
+        if (guided) {
+          guided.sess.add(r, vid, W, H);
+          const st = STEPS[guided.i];
+          if (st.ok(guided.sess) || (st.skip && performance.now() - guided.t0 > st.skip)) {
+            guided.i++; guided.t0 = performance.now();
+            if (guided.i >= STEPS.length) { const s = guided.sess; guided = null; showPrompt(null); stopLive(); finishSession(s); return; }
+            showPrompt(STEPS[guided.i].t, guided.i);
+          }
+          setStatus('follow the prompt.', 'Scanning:');
+        } else setStatus('tracking your face.', 'Live:');
+      } else setStatus('no face in view.', 'Live:');
+    }
+    vid.requestVideoFrameCallback ? vid.requestVideoFrameCallback(tick) : requestAnimationFrame(tick);
+  };
+  tick();
+  return true;
+}
+function stopLive() {
+  if (!stream) return;
+  stream.getTracks().forEach(t => t.stop()); stream = null; vid.style.display = 'none';
+  if (liveTex) { liveTex.dispose(); liveTex = null; }
+  guided = null; showPrompt(null);
+  $('liveBtn').textContent = 'Live camera';
+  if (!current) { matSkin.map = null; matSkin.color.set(0x9fd8d2); matSkin.needsUpdate = true; }
+  else applyCurrent();
+}
+async function fullScan() {
+  if (inFrame || !navigator.mediaDevices) {
+    say('Your camera opens in video mode. Record about 10 seconds: look straight, slowly turn left, then right, then tilt up and down. Then tap Use Video.');
+    $('fileVid').click(); return;
+  }
+  if (!(await startLive())) { $('fileVid').click(); return; }
+  guided = { sess: new Session(), i: 0, t0: performance.now() };
+  showPrompt(STEPS[0].t, 0); say('Follow the prompts on the 3D view. Move slowly.');
+}
+
+/* ---------- build the model from all shots ---------- */
+function applyCurrent() {
+  setPositions(current.pts);
+  const uv = geo.attributes.uv.array; for (let i = 0; i < N; i++) { uv[i * 2] = CANON_UV[i][0]; uv[i * 2 + 1] = CANON_UV[i][1]; }
+  geo.attributes.uv.needsUpdate = true;
+  if (matSkin.map && matSkin.map !== liveTex) matSkin.map.dispose();
+  const t = new THREE.CanvasTexture(current.atlas); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  matSkin.map = t; matSkin.color.set(0xffffff); matSkin.roughness = 0.85; matSkin.needsUpdate = true;
+  headGeo.setAttribute('position', new THREE.BufferAttribute(current.head.pos, 3)); headGeo.setIndex(current.head.idx);
+  headGeo.computeVertexNormals(); headGeo.computeBoundingSphere();
+  matHead.color.setRGB(...current.skin.map(v => v / 255), THREE.SRGBColorSpace);
+  setView(view === 'wire' ? 'skin' : view); fit();
+}
 function rebuild() {
   renderShots();
-  const good = shots.filter(s => s.yaw <= 35);
-  shots.forEach(s => s.bad = s.yaw > 35);
-  if (!good.length) {
-    current = null; ['dl', 'copy'].forEach(id => $(id).disabled = true);
-    renderMeas(); if (shots.length) say('Those shots are turned too far. Face the camera more directly.', true);
-    setStatus(shots.length ? 'turn toward the camera.' : 'take a selfie to begin.', shots.length ? 'Too angled:' : 'Ready:');
+  const shapes = shots.flatMap(s => s.shapes), keys = shots.flatMap(s => s.keys);
+  if (!shapes.length) {
+    current = null; head.visible = false; ['dl', 'copy'].forEach(id => $(id).disabled = true); renderMeas();
+    if (shots.length) say('Those shots are turned too far. Face the camera more directly.', true);
+    setStatus(shots.length ? 'face the camera more.' : 'press Full scan to begin.', shots.length ? 'Too angled:' : 'Ready:');
     return;
   }
-  const tex = good.reduce((a, b) => (b.yaw < a.yaw ? b : a));
-  const ip = ipdM();
-  const ref = normalize(tex.lm, tex.W, tex.H, tex.q, ip);
-  const sets = good.map(s => {
-    if (s === tex) return ref.un;
-    const n = normalize(s.lm, s.W, s.H, s.q, ip);
-    const err = p => p.reduce((t, v, i) => t + dist(v, ref.un[i]), 0);
-    return err(n.un) <= err(n.raw) ? n.un : n.raw;
-  });
-  const pts = ref.un.map((_, i) => [0, 1, 2].map(k => sets.reduce((t, p) => t + p[i][k], 0) / sets.length));
-  current = { pts, tex };
+  const pts = avgPts(shapes);
+  const front = keys.reduce((a, b) => (b.off < a.off ? b : a)), skin = skinColor(front);
+  current = { pts, skin, atlas: bakeAtlas(keys, skin), head: null };
   setPositions(pts);
-  const uv = geo.attributes.uv.array;
-  for (let i = 0; i < N; i++) { uv[i * 2] = tex.lm[i].x; uv[i * 2 + 1] = 1 - tex.lm[i].y; }
-  geo.attributes.uv.needsUpdate = true;
-  if (matSkin.map) matSkin.map.dispose();
-  const t = new THREE.CanvasTexture(tex.canvas); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
-  matSkin.map = t; matSkin.color.set(0xffffff); matSkin.roughness = 0.85; matSkin.needsUpdate = true;
-  fit(); if (view === 'wire' && shots.length === 1) setView('skin');
+  current.head = buildHead(pts);
+  applyCurrent();
   renderMeas();
   ['dl', 'copy'].forEach(id => $(id).disabled = false);
-  setStatus(`${good.length} shot${good.length > 1 ? 's' : ''} averaged. Drag to rotate.`, 'Scanned:');
+  setStatus(`${shots.length} scan${shots.length > 1 ? 's' : ''} combined. Drag to rotate.`, 'Done:');
 }
 function renderShots() {
   ui.shots.replaceChildren(...shots.map((s, i) => {
-    const f = document.createElement('figure'); if (s.yaw > 35) f.className = 'bad';
-    const im = document.createElement('img'); im.src = s.thumb; im.alt = `Shot ${i + 1}, turned ${Math.round(s.yaw)} degrees`;
-    const b = document.createElement('button'); b.type = 'button'; b.textContent = '×'; b.setAttribute('aria-label', `Remove shot ${i + 1}`);
+    const f = document.createElement('figure'); if (!s.shapes.length) f.className = 'bad';
+    const im = document.createElement('img'); im.src = s.thumb; im.alt = `${s.label} ${i + 1}`;
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = '×'; b.setAttribute('aria-label', `Remove ${s.label.toLowerCase()} ${i + 1}`);
     b.addEventListener('click', () => { shots.splice(i, 1); rebuild(); });
     f.append(im, b); return f;
   }));
@@ -228,101 +454,52 @@ function renderMeas() {
   const d = (a, b) => Array.isArray(a) ? (dist(p[a[0]], p[a[1]]) + dist(p[b[0]], p[b[1]])) / 2 : dist(p[a], p[b]);
   const rows = [['Pupil distance', 1, cm]].concat(MEAS.map(([n, a, b]) => { const r = d(a, b) / ipd; return [n, r, r * cm]; }));
   const fw = d(234, 454), fh = d(10, 152);
-  ui.meas.replaceChildren(...rows.map(([n, r, c]) => {
-    const tr = document.createElement('tr');
-    [n, '× ' + r.toFixed(2), c.toFixed(1) + ' cm'].forEach(t => { const td = document.createElement('td'); td.textContent = t; tr.append(td); });
-    return tr;
-  }));
-  const tr = document.createElement('tr');
-  ['Face height ÷ width', '', (fh / fw).toFixed(2)].forEach(t => { const td = document.createElement('td'); td.textContent = t; tr.append(td); });
-  ui.meas.append(tr);
+  const mk = cells => { const tr = document.createElement('tr'); cells.forEach(t => { const td = document.createElement('td'); td.textContent = t; tr.append(td); }); return tr; };
+  ui.meas.replaceChildren(...rows.map(([n, r, c]) => mk([n, '× ' + r.toFixed(2), c.toFixed(1) + ' cm'])), mk(['Face height ÷ width', '', (fh / fw).toFixed(2)]));
 }
-ui.ipd.addEventListener('change', () => { if (shots.length) rebuild(); });
+let ipdUsed = 0.063;
+ui.ipd.addEventListener('focus', () => { ipdUsed = ipdM(); });
+ui.ipd.addEventListener('change', () => {
+  const k = ipdM() / ipdUsed; ipdUsed = ipdM();
+  if (!shots.length || k === 1) return;
+  shots.forEach(s => { s.shapes = s.shapes.map(p => p.map(v => v.map(x => x * k))); });
+  rebuild();
+});
 
 /* ---------- inputs ---------- */
+if (inFrame) $('liveBtn').hidden = true;
+$('full').addEventListener('click', fullScan);
 $('snap').addEventListener('click', () => $('fileCam').click());
 $('pick').addEventListener('click', () => $('fileLib').click());
+$('liveBtn').addEventListener('click', () => { if (stream) stopLive(); else startLive(); });
 ['fileCam', 'fileLib'].forEach(id => $(id).addEventListener('change', e => { const fs = [...e.target.files]; e.target.value = ''; addFiles(fs); }));
-
-/* ---------- live camera (works when the page is hosted on its own site) ---------- */
-const vid = $('vid'); let stream = null, liveTex = null, grab = null, lastT = -1;
-async function startLive() {
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
-  } catch (e) {
-    console.warn(e);
-    say('The live camera is blocked inside this viewer. Use "Take selfie" instead, which opens your camera. Live mode will work once the page is on its own website.', true);
-    return;
-  }
-  vid.srcObject = stream; await vid.play(); vid.style.display = 'block';
-  await lmk.setOptions({ runningMode: 'VIDEO' }); lmk._mode = 'VIDEO';
-  liveTex = new THREE.VideoTexture(vid); liveTex.colorSpace = THREE.SRGBColorSpace;
-  matSkin.map = liveTex; matSkin.color.set(0xffffff); matSkin.needsUpdate = true;
-  $('liveBtn').textContent = 'Capture (hold still)';
-  say('Live. Look at the camera and press Capture, then hold still for 2 seconds.');
-  let fitted = false;
-  const tick = () => {
-    if (!stream) return;
-    if (vid.readyState >= 2 && vid.currentTime !== lastT) {
-      lastT = vid.currentTime;
-      const r = lmk.detectForVideo(vid, performance.now());
-      if (r.faceLandmarks && r.faceLandmarks.length) {
-        const lm = r.faceLandmarks[0], W = vid.videoWidth, H = vid.videoHeight;
-        const n = normalize(lm, W, H, null, ipdM());
-        setPositions(n.raw);
-        const uv = geo.attributes.uv.array; for (let i = 0; i < N; i++) { uv[i * 2] = lm[i].x; uv[i * 2 + 1] = 1 - lm[i].y; }
-        geo.attributes.uv.needsUpdate = true;
-        if (!fitted) { fit(); fitted = true; if (view === 'wire') setView('skin'); }
-        if (grab) {
-          grab.frames.push(lm.map(l => ({ x: l.x, y: l.y, z: l.z })));
-          if (!grab.q && r.facialTransformationMatrixes && r.facialTransformationMatrixes[0]) grab.q = rotOf(r.facialTransformationMatrixes[0].data);
-          setStatus(`${grab.frames.length}/45 frames`, 'Capturing');
-          if (grab.frames.length >= 45) finishGrab(W, H);
-        } else setStatus('tracking your face.', 'Live:');
-      } else setStatus('no face in view.', 'Live:');
-    }
-    vid.requestVideoFrameCallback ? vid.requestVideoFrameCallback(tick) : requestAnimationFrame(tick);
-  };
-  tick();
-}
-function finishGrab(W, H) {
-  const fr = grab.frames, q = grab.q; grab = null;
-  const avg = fr[0].map((_, i) => ({ x: fr.reduce((t, f) => t + f[i].x, 0) / fr.length, y: fr.reduce((t, f) => t + f[i].y, 0) / fr.length, z: fr.reduce((t, f) => t + f[i].z, 0) / fr.length }));
-  const cv = document.createElement('canvas'); cv.width = W; cv.height = H; cv.getContext('2d').drawImage(vid, 0, 0, W, H);
-  stopLive(); addLiveShot(avg, cv, q);
-}
-function stopLive() {
-  if (!stream) return;
-  stream.getTracks().forEach(t => t.stop()); stream = null; vid.style.display = 'none';
-  if (liveTex) { liveTex.dispose(); liveTex = null; }
-  $('liveBtn').textContent = 'Live camera';
-}
-$('liveBtn').addEventListener('click', () => { if (!stream) startLive(); else if (!grab) grab = { frames: [], q: null }; });
+$('fileVid').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) (f.type.startsWith('image/') ? addFiles([f]) : scanVideo(f)); });
 
 /* ---------- export ---------- */
-function texCanvas() {
-  const s = current.tex.canvas, k = Math.min(1, 2048 / Math.max(s.width, s.height));
-  const c = document.createElement('canvas'); c.width = Math.round(s.width * k); c.height = Math.round(s.height * k);
-  c.getContext('2d').drawImage(s, 0, 0, c.width, c.height); return c;
-}
 function landmarksJSON() {
-  return JSON.stringify({ units: 'metres', axes: 'x right, y up, z toward viewer', pupilDistanceCm: ipdM() * 100, shots: shots.filter(s => !s.bad).length,
-    points: current.pts.map(p => p.map(v => +v.toFixed(5))), uvs: current.tex.lm.slice(0, N).map(l => [+l.x.toFixed(5), +(1 - l.y).toFixed(5)]), triangles: TRI });
+  return JSON.stringify({ units: 'metres', axes: 'x right, y up, z toward viewer', pupilDistanceCm: ipdM() * 100, scans: shots.length,
+    points: current.pts.map(p => p.map(v => +v.toFixed(5))), uvs: CANON_UV.slice(0, N), triangles: TRI });
 }
 function objText() {
-  const p = current.pts, l = current.tex.lm; let s = '# Face scan, metres\nmtllib face.mtl\no Face\n';
+  const p = current.pts; let s = '# Face scan, metres\nmtllib face.mtl\no Face\n';
   for (let i = 0; i < N; i++) s += `v ${p[i][0].toFixed(6)} ${p[i][1].toFixed(6)} ${p[i][2].toFixed(6)}\n`;
-  for (let i = 0; i < N; i++) s += `vt ${l[i].x.toFixed(6)} ${(1 - l[i].y).toFixed(6)}\n`;
+  for (let i = 0; i < N; i++) s += `vt ${CANON_UV[i][0]} ${CANON_UV[i][1]}\n`;
   s += 'usemtl Skin\ns 1\n';
   for (let i = 0; i < TRI.length; i += 3) { const a = TRI[i] + 1, b = TRI[i + 1] + 1, c = TRI[i + 2] + 1; s += `f ${a}/${a} ${b}/${b} ${c}/${c}\n`; }
+  if (showHead) {
+    const h = current.head, o = N; s += 'o Head\n';
+    for (let i = 0; i < h.pos.length; i += 3) s += `v ${h.pos[i].toFixed(6)} ${h.pos[i + 1].toFixed(6)} ${h.pos[i + 2].toFixed(6)}\n`;
+    s += 'usemtl HeadSkin\ns 1\n';
+    for (let i = 0; i < h.idx.length; i += 3) s += `f ${h.idx[i] + 1 + o} ${h.idx[i + 1] + 1 + o} ${h.idx[i + 2] + 1 + o}\n`;
+  }
   return s;
 }
-async function glb(tc) {
-  const g = geo.clone();
-  const t = new THREE.CanvasTexture(tc); t.colorSpace = THREE.SRGBColorSpace;
-  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ map: t, roughness: 0.85, side: THREE.DoubleSide })); m.name = 'Face';
-  const out = await new GLTFExporter().parseAsync(m, { binary: true });
-  return new Uint8Array(out);
+async function glb() {
+  const g = new THREE.Group(); g.name = 'FaceScan';
+  const t = new THREE.CanvasTexture(current.atlas); t.colorSpace = THREE.SRGBColorSpace;
+  const f = new THREE.Mesh(geo.clone(), new THREE.MeshStandardMaterial({ map: t, roughness: 0.85, side: THREE.DoubleSide })); f.name = 'Face'; g.add(f);
+  if (showHead) { const h = new THREE.Mesh(headGeo.clone(), matHead.clone()); h.name = 'Head'; g.add(h); }
+  return new Uint8Array(await new GLTFExporter().parseAsync(g, { binary: true }));
 }
 const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
 const crc32 = d => { let c = 0xffffffff; for (let i = 0; i < d.length; i++) c = CRC[(c ^ d[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
@@ -345,12 +522,11 @@ $('dl').addEventListener('click', async () => {
   if (!current) return;
   const btn = $('dl'); btn.disabled = true; ui.dlmsg.textContent = 'Building model…';
   try {
-    const tc = texCanvas();
-    const png = new Uint8Array(await (await new Promise(r => tc.toBlob(r, 'image/png'))).arrayBuffer());
-    const enc = new TextEncoder();
+    const png = new Uint8Array(await (await new Promise(r => current.atlas.toBlob(r, 'image/png'))).arrayBuffer());
+    const enc = new TextEncoder(), sk = current.skin.map(v => (v / 255).toFixed(3)).join(' ');
     const blob = zip([
-      ['face.glb', await glb(tc)], ['face.obj', enc.encode(objText())],
-      ['face.mtl', enc.encode('newmtl Skin\nKd 1 1 1\nmap_Kd face_texture.png\n')], ['face_texture.png', png],
+      ['face.glb', await glb()], ['face.obj', enc.encode(objText())],
+      ['face.mtl', enc.encode(`newmtl Skin\nKd 1 1 1\nmap_Kd face_texture.png\n\nnewmtl HeadSkin\nKd ${sk}\n`)], ['face_texture.png', png],
       ['landmarks.json', enc.encode(landmarksJSON())]
     ]);
     if (downloads) { await downloads.save({ filename: 'face-scan.zip', data: blob }); ui.dlmsg.textContent = 'Saved face-scan.zip.'; }

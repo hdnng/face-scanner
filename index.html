@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Face Scanner</title>
-<meta name="claude:search" content="A face scanner that turns a selfie into a 3D face mesh in the browser. Take or choose a photo, add more angles to refine it, rotate the textured model, read face proportions, and download the model as GLB and OBJ for Blender. Dark lab-style screen with a large 3D viewport and a teal scan grid.">
+<meta name="claude:search" content="A face scanner that turns one short head-turn video or a live camera into a 3D head with your face mapped on, in the browser. Record a full scan or take selfies, rotate the textured model, read face proportions, and download the model as GLB and OBJ for Blender. Dark lab-style screen with a large 3D viewport and a teal scan grid.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -55,6 +55,8 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events
 .note{font-size:13px;color:var(--mute);margin:10px 0 0}
 .msg{font-size:14px;margin:10px 0 0;color:var(--mute)}.msg.err{color:#e5484d}
 .bar{height:6px;background:var(--line);border-radius:4px;overflow:hidden;margin-top:8px}.bar i{display:block;height:100%;width:0;background:var(--teal);transition:width .2s}
+.prompt{position:absolute;left:50%;top:18px;transform:translateX(-50%);background:rgba(8,16,20,.82);border:1px solid #2b5560;border-radius:14px;padding:12px 18px;text-align:center;width:min(86%,420px)}
+.prompt strong{display:block;font:700 22px/1.2 "Space Grotesk",Inter,sans-serif;color:#fff}.prompt span{font-size:13px;color:#9fc4ca}
 @media(max-width:860px){.wrap{grid-template-columns:minmax(0,1fr)}.stage{min-height:58vh}}
 @media(prefers-reduced-motion:reduce){.bar i{transition:none}}
 </style>
@@ -64,11 +66,13 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events
 <main class="wrap">
   <section class="stage" id="stage" aria-label="3D face view">
     <video class="live" id="vid" playsinline muted></video>
+    <div class="prompt" id="prompt" hidden><strong></strong><span></span></div>
     <div class="hud">
       <div class="seg" role="group" aria-label="View style">
         <button data-v="skin" aria-pressed="true">Skin</button>
         <button data-v="wire" aria-pressed="false">Wire</button>
         <button data-v="dots" aria-pressed="false">Points</button>
+        <button id="headBtn" aria-pressed="true">Head</button>
       </div>
       <div class="status" id="status">Loading face AI…</div>
     </div>
@@ -79,16 +83,18 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events
       <ol class="steps">
         <li><b>Even light</b> on your face, no strong shadow or window behind you.</li>
         <li><b>Glasses off</b>, hair off the forehead, neutral expression.</li>
-        <li>Hold the phone at <b>arm's length, eye level</b>, looking straight at it.</li>
-        <li>Optional: add 2 to 4 more shots turned <b>slightly</b> left and right to steady the shape.</li>
+        <li>Hold the phone at <b>arm's length, eye level</b>.</li>
+        <li>Press <b>Full scan</b>: look straight, turn <b>slowly</b> left, then right, then tilt up and down. About 10 seconds, one take.</li>
       </ol>
       <div class="btns">
-        <button class="btn main" id="snap" disabled>Take selfie</button>
+        <button class="btn main" id="full" disabled>Full scan</button>
+        <button class="btn" id="snap" disabled>Take selfie</button>
         <button class="btn" id="pick" disabled>Choose photo</button>
         <button class="btn" id="liveBtn" disabled>Live camera</button>
       </div>
       <input type="file" id="fileCam" accept="image/*" capture="user">
       <input type="file" id="fileLib" accept="image/*" multiple>
+      <input type="file" id="fileVid" accept="video/*" capture="user">
       <div class="bar" id="bar" aria-hidden="true"><i></i></div>
       <p class="msg" id="msg"></p>
       <div class="shots" id="shots"></div>
