@@ -432,6 +432,15 @@ function buildHead(pts, skin = [200, 160, 135]) {
     let x = 0, y = 0, z = 0; for (const n of nb[i]) { x += P[n * 3]; y += P[n * 3 + 1]; z += P[n * 3 + 2]; }
     const k = nb[i].size, w = 0.5; P[i * 3] += (x / k - P[i * 3]) * w; P[i * 3 + 1] += (y / k - P[i * 3 + 1]) * w; P[i * 3 + 2] += (z / k - P[i * 3 + 2]) * w;
   }
+  // last check after all the blending: any skull point still in front of (or on) the face goes 5 mm behind it,
+  // so no skin-coloured patch shows through at the eye corners, lips or chin
+  for (let i = 0; i <= last; i++) {
+    if (fixed[i]) continue;
+    pt.set(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]); const r = pt.distanceTo(ctr);
+    dir.copy(pt).sub(ctr).normalize(); if (dir.z < -0.2) continue; ray.set(ctr, dir);
+    const hit = ray.intersectObject(face, false)[0];
+    if (hit && r > hit.distance - 0.005) { const d = Math.max(0, hit.distance - 0.005); P[i * 3] = ctr.x + dir.x * d; P[i * 3 + 1] = ctr.y + dir.y * d; P[i * 3 + 2] = ctr.z + dir.z * d; }
+  }
   // drop the skull's triangles that sit fully behind the face: the face covers them, and leaving them in
   // lets them flicker through on phone GPUs
   const keep = [];
