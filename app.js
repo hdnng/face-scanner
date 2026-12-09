@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { CANON_V, TRI, CANON_UV } from './mesh.js?v=9';
+import { TPOS, TTRI, TANCH, TSEL } from './head_template.js?v=1';
 
 const $ = id => document.getElementById(id);
 const ui = { status: $('status'), msg: $('msg'), bar: $('bar').firstElementChild, shots: $('shots'), meas: $('meas'), dlmsg: $('dlmsg'), ipd: $('ipd') };
@@ -321,46 +322,61 @@ function bakeAtlas(keys, skin, S = 2048) {
   return c;
 }
 
-/* ---------- full head: an egg-shaped skull that wraps tightly behind the scanned face ---------- */
+/* ---------- full head: a template head bent onto the scanned face ---------- */
+// Fit the template head to a scanned face. Step 1 scales the whole template so its face matches the scan's
+// width and height (depth follows their mean), which keeps the skull in proportion. Step 2 bends only the face
+// area onto the exact landmarks, with a smooth falloff, so the back of the head is never distorted.
+function warpTemplate(pts) {
+  const A = i => [TANCH[i * 3], TANCH[i * 3 + 1], TANCH[i * 3 + 2]];
+  const mx = [0, 0, 0], my = [0, 0, 0];
+  for (let i = 0; i < N; i++) { const x = A(i); for (let k = 0; k < 3; k++) { mx[k] += x[k] / N; my[k] += pts[i][k] / N; } }
+  const sc = [0, 1].map(k => { let num = 0, den = 0; for (let i = 0; i < N; i++) { const dx = A(i)[k] - mx[k]; num += dx * (pts[i][k] - my[k]); den += dx * dx; } return num / den; });
+  sc.push((sc[0] + sc[1]) / 2);
+  const tf = q => [0, 1, 2].map(k => (q[k] - mx[k]) * sc[k] + my[k]);
+  const n = TSEL.length, X = TSEL.map(i => tf(A(i))), S2 = 2 * 0.022 * 0.022;
+  const M = Array.from({ length: n }, () => new Float64Array(n + 3));
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) M[i][j] = Math.exp(-(dist(X[i], X[j]) ** 2) / S2) + (i === j ? 0.05 : 0);
+    for (let k = 0; k < 3; k++) M[i][n + k] = pts[TSEL[i]][k] - X[i][k];
+  }
+  for (let c = 0; c < n; c++) {
+    let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    [M[c], M[p]] = [M[p], M[c]];
+    for (let r = 0; r < n; r++) if (r !== c && M[r][c]) { const f = M[r][c] / M[c][c]; for (let k = c; k < n + 3; k++) M[r][k] -= f * M[c][k]; }
+  }
+  const W = M.map((row, i) => [row[n] / row[i], row[n + 1] / row[i], row[n + 2] / row[i]]);
+  const out = new Float32Array(TPOS.length);
+  for (let v = 0; v < TPOS.length; v += 3) {
+    const q = tf([TPOS[v], TPOS[v + 1], TPOS[v + 2]]);
+    for (let i = 0; i < n; i++) { const g = Math.exp(-(dist(q, X[i]) ** 2) / S2); if (g > 1e-4) for (let k = 0; k < 3; k++) q[k] += W[i][k] * g; }
+    out[v] = q[0]; out[v + 1] = q[1]; out[v + 2] = q[2];
+  }
+  return out;
+}
 function buildHead(pts, skin = [200, 160, 135]) {
   const fw = dist(pts[234], pts[454]), fh = dist(pts[10], pts[152]);
   const a = fw * 0.6, b = fh * 0.66, d = fw * 0.8;
   const cz = (pts[234][2] + pts[454][2]) / 2 - 0.3 * d;
   const ctr = new THREE.Vector3((pts[234][0] + pts[454][0]) / 2, (pts[10][1] + pts[152][1]) / 2 + fh * 0.1, cz);
-  // a 360° scan has real detail at the back, so give it a finer mesh (K = 2 doubles the rings)
-  const K = hull ? 2 : 1, R = 48 * K, L = 72 * K, P = [], fixed = [], dirs = [];
+  // the skull is a real head (template) bent onto the scanned face, so skull, ears and neck stay in proportion with it
+  const K = 1, fixed = [], dirs = [];
   const face = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })); face.updateMatrixWorld();
   const ray = new THREE.Raycaster(), dir = new THREE.Vector3(), pt = new THREE.Vector3();
-  const add = (th, ph) => {
-    pt.set(Math.sin(th) * Math.sin(ph) * a, Math.cos(th) * b, Math.sin(th) * Math.cos(ph) * d).add(ctr);
+  const P = Array.from(warpTemplate(pts)), last = P.length / 3 - 1, idx = Array.from(TTRI);
+  for (let i = 0; i <= last; i++) {
+    pt.set(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]); const r = pt.distanceTo(ctr);
     dir.copy(pt).sub(ctr).normalize(); ray.set(ctr, dir);
-    const hit = Math.cos(ph) > 0 ? ray.intersectObject(face, false)[0] : null;
-    if (hit) { pt.copy(hit.point); fixed.push(true); } else fixed.push(false);
+    // template points that lie on the face area snap onto the scanned face; the face then covers them
+    const hit = dir.z > -0.2 ? ray.intersectObject(face, false)[0] : null;
+    let near = Infinity; if (hit) for (let j = 0; j < N; j++) { const dd = dist(pts[j], [pt.x, pt.y, pt.z]); if (dd < near) near = dd; }
+    if (hit && near < 0.015 && Math.abs(hit.distance - r) < 0.025) { P[i * 3] = hit.point.x; P[i * 3 + 1] = hit.point.y; P[i * 3 + 2] = hit.point.z; fixed.push(true); } else fixed.push(false);
     dirs.push(dir.x, dir.y, dir.z);
-    P.push(pt.x, pt.y, pt.z);
-  };
-  add(0, 0);
-  for (let j = 1; j < R; j++) for (let i = 0; i < L; i++) add(Math.PI * j / R, 2 * Math.PI * i / L);
-  add(Math.PI, 0);
-  const last = P.length / 3 - 1, idx = [], V = (j, i) => 1 + (j - 1) * L + ((i + L) % L);
-  for (let i = 0; i < L; i++) idx.push(0, V(1, i), V(1, i + 1));
-  for (let j = 1; j < R - 1; j++) for (let i = 0; i < L; i++) idx.push(V(j, i), V(j + 1, i), V(j + 1, i + 1), V(j, i), V(j + 1, i + 1), V(j, i + 1));
-  for (let i = 0; i < L; i++) idx.push(last, V(R - 1, i + 1), V(R - 1, i));
+  }
   // smooth the band around the face edge so the skull blends into it
   const nb = Array.from({ length: last + 1 }, () => new Set());
   for (let t = 0; t < idx.length; t += 3) for (let k = 0; k < 3; k++) { nb[idx[t + k]].add(idx[t + (k + 1) % 3]); nb[idx[t + k]].add(idx[t + (k + 2) % 3]); }
-  // with a 360° scan, the skull takes the carved head shape instead of the egg
-  if (hull) {
-    hull.yCut = pts[152][1] - fh * 0.38;
-    seatFace(hull, pts);
-    const c = ctr.toArray(), rr = new Float32Array(last + 1);
-    for (let i = 0; i <= last; i++) {
-      const d = [dirs[i * 3], dirs[i * 3 + 1], dirs[i * 3 + 2]];
-      rr[i] = fixed[i] ? 0 : hullRadius(hull, c, d) || Math.hypot(P[i * 3] - c[0], P[i * 3 + 1] - c[1], P[i * 3 + 2] - c[2]);
-    }
-    for (let it = 0; it < 6 * K * K; it++) { const nr = rr.slice(); for (let i = 0; i <= last; i++) if (!fixed[i]) { let s = 0, k = 0; for (const n of nb[i]) if (!fixed[n]) { s += rr[n]; k++; } if (k) nr[i] = rr[i] * 0.5 + s / k * 0.5; } rr.set(nr); }
-    for (let i = 0; i <= last; i++) if (!fixed[i]) for (let k = 0; k < 3; k++) P[i * 3 + k] = c[k] + dirs[i * 3 + k] * rr[i];
-  }
+  // a 360° scan only colours the head (its carved shape runs larger than the real head)
+  if (hull) { hull.yCut = pts[152][1] - fh * 0.38; seatFace(hull, pts); }
   // skull points under the face sink deeper the further they are from the face edge, so the face always covers them
   const deep = fixed.map(f => (f ? Infinity : 0)); let fr = deep.map((h, i) => (h === 0 ? i : -1)).filter(i => i >= 0);
   for (let h = 1; fr.length; h++) { const nx = []; for (const i of fr) for (const n of nb[i]) if (deep[n] === Infinity) { deep[n] = h; nx.push(n); } fr = nx; }
@@ -369,9 +385,10 @@ function buildHead(pts, skin = [200, 160, 135]) {
     for (let k = 0; k < 3; k++) P[i * 3 + k] -= dirs[i * 3 + k] * m;
   }
   const hop = fixed.map(f => (f ? 0 : Infinity)); let frontier = hop.map((h, i) => (h === 0 ? i : -1)).filter(i => i >= 0);
-  for (let h = 1; h <= 9 * K && frontier.length; h++) { const nx = []; for (const i of frontier) for (const n of nb[i]) if (hop[n] === Infinity) { hop[n] = h; nx.push(n); } frontier = nx; }
-  for (let it = 0; it < 40 * K; it++) for (let i = 0; i <= last; i++) {
-    if (!(hop[i] > 0 && hop[i] <= 9 * K)) continue;
+  // the template already meets the face edge, so only a light blend is needed (strong smoothing shrinks the skull)
+  for (let h = 1; h <= 9 && frontier.length; h++) { const nx = []; for (const i of frontier) for (const n of nb[i]) if (hop[n] === Infinity) { hop[n] = h; nx.push(n); } frontier = nx; }
+  for (let it = 0; it < 4; it++) for (let i = 0; i <= last; i++) {
+    if (!(hop[i] > 0 && hop[i] <= 3)) continue;
     let x = 0, y = 0, z = 0; for (const n of nb[i]) { x += P[n * 3]; y += P[n * 3 + 1]; z += P[n * 3 + 2]; }
     const k = nb[i].size, w = 0.5; P[i * 3] += (x / k - P[i * 3]) * w; P[i * 3 + 1] += (y / k - P[i * 3 + 1]) * w; P[i * 3 + 2] += (z / k - P[i * 3 + 2]) * w;
   }
