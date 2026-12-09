@@ -364,7 +364,7 @@ function buildHead(pts, skin = [200, 160, 135]) {
   const ray = new THREE.Raycaster(), dir = new THREE.Vector3(), pt = new THREE.Vector3();
   const P = Array.from(warpTemplate(pts)), last = P.length / 3 - 1, idx = Array.from(TTRI);
   // size the skull from the scanned face with adult proportions, so it is never bigger than the face calls for:
-  // skull breadth about 1.04 x cheekbone width, nose-bridge-to-back about 1.5 x cheekbone width, and the crown
+  // skull breadth about 1.10 x cheekbone width, nose-bridge-to-back about 1.5 x cheekbone width, and the crown
   // about 0.19 x (forehead top to chin) above the top of the scanned forehead. The face snap below pulls the face area back onto the scan.
   {
     const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -372,7 +372,7 @@ function buildHead(pts, skin = [200, 160, 135]) {
     const wv = []; for (let i = 0; i < P.length; i += 3) { const p = [P[i], P[i + 1], P[i + 2]]; let m = Infinity; for (let j = 0; j < N; j++) m = Math.min(m, dist(pts[j], p)); wv.push(0.6 + 0.4 * ss(0.008, 0.05, m)); }
     let x0 = Infinity, x1 = -Infinity, zb = Infinity;
     for (let i = 0; i < P.length; i += 3) { if (P[i + 1] > yb && P[i + 1] < yb + 0.07) { x0 = Math.min(x0, P[i]); x1 = Math.max(x1, P[i]); } if (P[i + 1] > yb - 0.03) zb = Math.min(zb, P[i + 2]); }
-    const sx = Math.min(1, Math.max(0.7, 1.04 * biz / (x1 - x0))), sz = Math.min(1, Math.max(0.75, 1.5 * biz / (zf - zb)));
+    const sx = Math.min(1, Math.max(0.7, 1.10 * biz / (x1 - x0))), sz = Math.min(1, Math.max(0.75, 1.5 * biz / (zf - zb)));
     for (let i = 0, v = 0; i < P.length; i += 3, v++) {
       const w = wv[v]; P[i] = xc + (P[i] - xc) * (1 + (sx - 1) * w); P[i + 2] = zf + (P[i + 2] - zf) * (1 + (sz - 1) * w);
     }
