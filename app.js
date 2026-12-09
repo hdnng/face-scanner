@@ -363,6 +363,11 @@ function buildHead(pts, skin = [200, 160, 135]) {
   const face = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })); face.updateMatrixWorld();
   const ray = new THREE.Raycaster(), dir = new THREE.Vector3(), pt = new THREE.Vector3();
   const P = Array.from(warpTemplate(pts)), last = P.length / 3 - 1, idx = Array.from(TTRI);
+  // keep the crown at an adult proportion: top of head to chin about 1.87 x nose-bridge to chin
+  { let top = -Infinity; for (let i = 1; i < P.length; i += 3) top = Math.max(top, P[i]);
+    const y0 = pts[10][1], want = pts[152][1] + 1.87 * (pts[168][1] - pts[152][1]);
+    const f = Math.min(1, Math.max(0.6, (want - y0) / Math.max(top - y0, 1e-3)));
+    for (let i = 1; i < P.length; i += 3) if (P[i] > y0) P[i] = y0 + (P[i] - y0) * f; }
   for (let i = 0; i <= last; i++) {
     pt.set(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]); const r = pt.distanceTo(ctr);
     dir.copy(pt).sub(ctr).normalize(); ray.set(ctr, dir);
