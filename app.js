@@ -122,6 +122,8 @@ async function initAI() {
   }
 }
 initAI();
+window.addEventListener('error', e => say('Something went wrong: ' + (e.message || e), true));
+window.addEventListener('unhandledrejection', e => say('Something went wrong: ' + (e.reason && e.reason.message || e.reason), true));
 
 
 /* ---------- geometry helpers ---------- */
@@ -704,11 +706,13 @@ async function scan360(file) {
     const dur = v.duration && isFinite(v.duration) ? v.duration : 20, W = v.videoWidth, H = v.videoHeight;
     const NS = 140, step = dur / NS, frames = [], sess = new Session(); let ts = performance.now();
     for (let t = 0.02; t < dur; t += step) {
-      await new Promise(ok => { v.onseeked = ok; v.currentTime = t; });
+      await new Promise(ok => { const tm = setTimeout(ok, 3000); v.onseeked = () => { clearTimeout(tm); ok(); }; v.currentTime = t; });
       ts += 50; const r = lmk.detectForVideo(v, ts); sess.add(r, v, W, H);
-      const f = { t, ...segMask(v), lm: null, yaw: null, pitch: null };
+      // work on a small copy: full-size phone frames (and their masks) for 140 frames run phones out of memory
+      const c = snap(v, W, H, 400);
+      const f = { t, ...segMask(c), lm: null, yaw: null, pitch: null };
       if (r.faceLandmarks && r.faceLandmarks.length) { const an = angles(rotOf(r)); f.lm = copyLm(r.faceLandmarks[0]); f.yaw = an.yaw; f.pitch = an.pitch; }
-      const c = snap(v, W, H, 400); f.img = c.getContext('2d').getImageData(0, 0, c.width, c.height);
+      f.img = c.getContext('2d').getImageData(0, 0, c.width, c.height);
       frames.push(f);
       const pc = Math.round(t / dur * 100); ui.bar.style.width = pc + '%'; setStatus(pc + '%', 'Reading 360° video');
     }
