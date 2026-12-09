@@ -62,7 +62,7 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events
 </style>
 </head>
 <body>
-<header class="top"><h1>Face scanner</h1><p>Turn a head-turn scan into a 3D head, then download it for Blender. <span style="font-size:13px;opacity:.7">Build 8</span></p></header>
+<header class="top"><h1>Face scanner</h1><p>Turn a head-turn scan into a 3D head, then download it for Blender. <span style="font-size:13px;opacity:.7">Build 9</span></p></header>
 <main class="wrap">
   <section class="stage" id="stage" aria-label="3D face view">
     <video class="live" id="vid" playsinline muted></video>
@@ -85,16 +85,19 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events
         <li><b>Glasses off</b>, hair off the forehead, neutral expression.</li>
         <li>Hold the phone at <b>arm's length, eye level</b>.</li>
         <li>Press <b>Full scan</b>: look straight, turn <b>slowly</b> left, then right, then tilt up and down. About 10 seconds, one take.</li>
+        <li><b>360° head</b> (optional, for the back of the head and hair): put the phone on a stand at head height, 1 to 1.5 m away. Sit on a swivel chair facing it, record while you turn <b>slowly one full circle</b> (15 to 20 seconds), and stop facing the camera again. Then press 360° head and choose that video.</li>
       </ol>
       <div class="btns">
         <button class="btn main" id="full" disabled>Full scan</button>
         <button class="btn" id="snap" disabled>Take selfie</button>
         <button class="btn" id="pick" disabled>Choose photo</button>
         <button class="btn" id="liveBtn" disabled>Live camera</button>
+        <button class="btn" id="spin" disabled>360° head</button>
       </div>
       <input type="file" id="fileCam" accept="image/*" capture="user">
       <input type="file" id="fileLib" accept="image/*" multiple>
       <input type="file" id="fileVid" accept="video/*" capture="user">
+      <input type="file" id="fileSpin" accept="video/*">
       <div class="bar" id="bar" aria-hidden="true"><i></i></div>
       <p class="msg" id="msg"></p>
       <div class="shots" id="shots"></div>
@@ -118,6 +121,6 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events
 </main>
 
 <script type="importmap">{"imports":{"three":"./lib/three.module.js","three/addons/":"./lib/addons/"}}</script>
-<script type="module" src="app.js?v=8"></script>
+<script type="module" src="app.js?v=9"></script>
 </body>
 </html>
