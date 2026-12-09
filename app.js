@@ -386,9 +386,10 @@ function buildHead(pts, skin = [200, 160, 135]) {
     // the video is usually darker or tinted compared to the close face scan: scale its colours to match the face skin
     const gain = hull.skin ? skin.map((v, k) => Math.min(1.8, Math.max(0.6, v / Math.max(hull.skin[k], 1)))) : [1, 1, 1];
     for (let i = 0; i <= last; i++) {
-      let c = hullColor(hull, [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]], [nr[i * 3], nr[i * 3 + 1], nr[i * 3 + 2]]) || skin;
-      c = c.map((v, k) => Math.min(255, v * gain[k]));
-      const hb = hop[i] / (4 * K); if (hb < 1) { const w = (1 - hb) * (1 - hb); c = c.map((v, k) => v * (1 - w) + skin[k] * w); }
+      const hc = hullColor(hull, [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]], [nr[i * 3], nr[i * 3 + 1], nr[i * 3 + 2]]);
+      let c = hc ? hc.slice(0, 3).map((v, k) => Math.min(255, v * gain[k])) : skin;
+      // next to the face edge, fade skin into the face scan's tone; leave hair (the hairline) as it is
+      const hb = hop[i] / (4 * K); if (hb < 1) { const w = (1 - hb) * (1 - hb) * (hc ? 1 - hc[3] : 1); c = c.map((v, k) => v * (1 - w) + skin[k] * w); }
       tmp.setRGB(c[0] / 255, c[1] / 255, c[2] / 255, THREE.SRGBColorSpace); col[i * 3] = tmp.r; col[i * 3 + 1] = tmp.g; col[i * 3 + 2] = tmp.b;
     }
   }
@@ -471,14 +472,27 @@ function finishSession(sess) {
   say(miss ? 'Scanned, but one side of your face was missed, so that side uses skin colour. Run Full scan again and turn a little further.' : 'Full scan done. Rotate the head to check it, then download.');
 }
 
+// Open a chosen video and wait until frames can be read. iPhone Safari only loads a video once it is in the page
+// and has been asked to play, and may never send loadeddata otherwise, so nudge it and give up with a message.
+async function openVideo(v) {
+  setStatus('opening the video…', 'Please wait:');
+  await new Promise((ok, no) => {
+    const done = () => { clearTimeout(tm); ok(); };
+    const tm = setTimeout(() => no(new Error('the video did not load in this browser. Try a shorter video, or record it with the camera set to "Most Compatible"')), 20000);
+    v.onloadeddata = done; v.oncanplay = done;
+    v.onerror = () => { clearTimeout(tm); no(new Error('this video format could not be opened')); };
+    v.load(); const p = v.play(); if (p && p.catch) p.catch(() => {});
+  });
+  v.pause();
+}
 // Recorded video: works everywhere, including inside the Claude viewer.
 async function scanVideo(file) {
   stopLive(); await setMode('VIDEO');
-  const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.preload = 'auto';
+  const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.setAttribute('playsinline', ''); v.preload = 'auto';
+  v.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none'; document.body.append(v);
   const url = URL.createObjectURL(file); v.src = url;
   try {
-    await new Promise((ok, no) => { v.onloadeddata = ok; v.onerror = () => no(new Error('This video could not be opened.')); });
-    try { await v.play(); v.pause(); } catch {}
+    await openVideo(v);
     const dur = v.duration && isFinite(v.duration) ? v.duration : 10, step = Math.max(dur / 150, 1 / 20);
     const sess = new Session(); let ts = performance.now();
     for (let t = 0.05; t < dur; t += step) {
@@ -492,7 +506,7 @@ async function scanVideo(file) {
     await new Promise(r => setTimeout(r, 30));
     finishSession(sess);
   } catch (e) { console.error(e); say('Could not read the video: ' + (e.message || e), true); rebuild(); }
-  finally { URL.revokeObjectURL(url); }
+  finally { URL.revokeObjectURL(url); v.remove(); }
 }
 
 /* ---------- live camera (works when the page is hosted on its own site) ---------- */
@@ -684,25 +698,26 @@ function hullColor(hl, p, n) {
   const xh = p[0] + hl.C[0], zh = p[2] + hl.C[2], v = hl.vRef - p[1] / hl.mpp, cand = [];
   for (const f of hl.frames) { const fz = -n[0] * f.s + n[2] * f.c; if (fz > 0.35) cand.push([fz, f]); }
   cand.sort((a, b) => b[0] - a[0]);
-  let r = 0, g = 0, b = 0, k = 0;
+  let r = 0, g = 0, b = 0, k = 0, hair = 0;
   for (const [w, f] of cand.slice(0, 4)) {
     const u = hl.axisU + (xh * f.c + zh * f.s) / hl.mpp, mx = (u * f.kx) | 0, my = (v * f.ky) | 0;
     if (mx < 0 || my < 0 || mx >= f.mw || my >= f.mh || !HEADCLS[f.mask[my * f.mw + mx]]) continue;
     const px = Math.min(f.img.width - 1, Math.max(0, Math.round(u * f.img.width / hl.W))), py = Math.min(f.img.height - 1, Math.max(0, Math.round(v * f.img.height / hl.H)));
     const o = (py * f.img.width + px) * 4; r += f.img.data[o] * w; g += f.img.data[o + 1] * w; b += f.img.data[o + 2] * w; k += w;
+    if (f.mask[my * f.mw + mx] === 1) hair += w;
   }
-  return k ? [r / k, g / k, b / k] : null;
+  return k ? [r / k, g / k, b / k, hair / k] : null;
 }
 
 async function scan360(file) {
   stopLive();
   try { await initSeg(); } catch (e) { console.error(e); say('The head AI failed to load: ' + (e && e.message || e) + '. Try reloading the page.', true); return; }
   await setMode('VIDEO');
-  const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.preload = 'auto';
+  const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.setAttribute('playsinline', ''); v.preload = 'auto';
+  v.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none'; document.body.append(v);
   const url = URL.createObjectURL(file); v.src = url;
   try {
-    await new Promise((ok, no) => { v.onloadeddata = ok; v.onerror = () => no(new Error('This video could not be opened.')); });
-    try { await v.play(); v.pause(); } catch {}
+    await openVideo(v);
     const dur = v.duration && isFinite(v.duration) ? v.duration : 20, W = v.videoWidth, H = v.videoHeight;
     const NS = 140, step = dur / NS, frames = [], sess = new Session(); let ts = performance.now();
     for (let t = 0.02; t < dur; t += step) {
@@ -725,7 +740,7 @@ async function scan360(file) {
     rebuild();
     if (current) say('360° head added. Rotate the model to check the back of the head. For a sharper face, also run Full scan close to the camera.');
   } catch (e) { console.error(e); say('Could not read the video: ' + (e.message || e), true); rebuild(); }
-  finally { URL.revokeObjectURL(url); }
+  finally { URL.revokeObjectURL(url); v.remove(); }
 }
 
 /* ---------- build the model from all shots ---------- */
