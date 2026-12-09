@@ -365,7 +365,7 @@ function buildHead(pts, skin = [200, 160, 135]) {
   const P = Array.from(warpTemplate(pts)), last = P.length / 3 - 1, idx = Array.from(TTRI);
   // size the skull from the scanned face with adult proportions, so it is never bigger than the face calls for:
   // skull breadth about 1.15 x cheekbone width, nose-bridge-to-back about 1.5 x cheekbone width, and the crown
-  // about 0.28 x (forehead top to chin) above the top of the scanned forehead. The face snap below pulls the face area back onto the scan.
+  // about 0.19 x (forehead top to chin) above the top of the scanned forehead. The face snap below pulls the face area back onto the scan.
   {
     const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
     const biz = dist(pts[234], pts[454]), yb = pts[168][1], zf = pts[168][2], xc = (pts[234][0] + pts[454][0]) / 2;
@@ -377,9 +377,9 @@ function buildHead(pts, skin = [200, 160, 135]) {
       const w = wv[v]; P[i] = xc + (P[i] - xc) * (1 + (sx - 1) * w); P[i + 2] = zf + (P[i + 2] - zf) * (1 + (sz - 1) * w);
     }
     // crown: even scale above the brow (a round skull stays round), easing in over 3 cm so there is no crease
-    const want = pts[10][1] + 0.28 * (pts[10][1] - pts[152][1]), ew = 0.03;
+    const want = pts[10][1] + 0.19 * (pts[10][1] - pts[152][1]), ew = 0.03;
     let top = -Infinity; for (let i = 1; i < P.length; i += 3) top = Math.max(top, P[i]);
-    const T = top - yb, f = Math.min(1, Math.max(0.6, (want - yb - ew / 2) / (T - ew / 2)));
+    const T = top - yb, f = Math.min(1, Math.max(0.5, (want - yb - ew / 2) / (T - ew / 2)));
     for (let i = 1; i < P.length; i += 3) { const d = P[i] - yb; if (d <= 0) continue;
       P[i] = yb + (d < ew ? d - (1 - f) * d * d / (2 * ew) : ew * (1 + f) / 2 + f * (d - ew)); }
     window.__headDims = { sx, sz, f, biz, breadth: (x1 - x0) * sx, length: (zf - zb) * sz, topAboveForehead: want - pts[10][1] };
