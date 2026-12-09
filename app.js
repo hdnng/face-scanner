@@ -391,7 +391,12 @@ function buildHead(pts, skin = [200, 160, 135]) {
     // template points that lie on the face area snap onto the scanned face; the face then covers them
     const hit = dir.z > -0.2 ? ray.intersectObject(face, false)[0] : null;
     let near = Infinity; if (hit) for (let j = 0; j < N; j++) { const dd = dist(pts[j], [pt.x, pt.y, pt.z]); if (dd < near) near = dd; }
-    if (hit && near < 0.015 && Math.abs(hit.distance - r) < 0.025) { P[i * 3] = hit.point.x; P[i * 3 + 1] = hit.point.y; P[i * 3 + 2] = hit.point.z; fixed.push(true); } else fixed.push(false);
+    if (hit && near < 0.015 && Math.abs(hit.distance - r) < 0.025) { P[i * 3] = hit.point.x; P[i * 3 + 1] = hit.point.y; P[i * 3 + 2] = hit.point.z; fixed.push(true); }
+    else {
+      // a template point that would poke out through the face (eye corners, lips, chin) goes just behind it
+      if (hit && r > hit.distance - 0.004) { const d = Math.max(0, hit.distance - 0.006); P[i * 3] = ctr.x + dir.x * d; P[i * 3 + 1] = ctr.y + dir.y * d; P[i * 3 + 2] = ctr.z + dir.z * d; }
+      fixed.push(false);
+    }
     dirs.push(dir.x, dir.y, dir.z);
   }
   // smooth the band around the face edge so the skull blends into it
