@@ -363,14 +363,16 @@ function buildHead(pts, skin = [200, 160, 135]) {
   const face = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })); face.updateMatrixWorld();
   const ray = new THREE.Raycaster(), dir = new THREE.Vector3(), pt = new THREE.Vector3();
   const P = Array.from(warpTemplate(pts)), last = P.length / 3 - 1, idx = Array.from(TTRI);
-  // lower the crown to adult height (top of head to chin about 1.87 x nose bridge to chin) with a smooth
-  // quadratic squash that starts at the brow, so the template's round skull and forehead slope are kept
+  // lower the crown to adult height (top of head to chin about 1.95 x nose bridge to chin): above the brow the
+  // skull is scaled down evenly (a round skull stays round), easing in over 3 cm so there is no crease
   {
-    const yb = pts[168][1], want = pts[152][1] + 1.87 * (pts[168][1] - pts[152][1]);
+    const yb = pts[168][1], want = pts[152][1] + 1.95 * (pts[168][1] - pts[152][1]), w = 0.03;
     let top = -Infinity; for (let i = 1; i < P.length; i += 3) top = Math.max(top, P[i]);
-    const k = Math.min(Math.max(0, top - want), 0.45 * (top - yb)) / ((top - yb) * (top - yb));
-    for (let i = 1; i < P.length; i += 3) if (P[i] > yb) P[i] -= k * (P[i] - yb) * (P[i] - yb);
+    const T = top - yb, f = Math.min(1, Math.max(0.8, (want - yb - w / 2) / (T - w / 2)));
+    for (let i = 1; i < P.length; i += 3) { const d = P[i] - yb; if (d <= 0) continue;
+      P[i] = yb + (d < w ? d - (1 - f) * d * d / (2 * w) : w * (1 + f) / 2 + f * (d - w)); }
   }
+  const P0 = P.slice();
   for (let i = 0; i <= last; i++) {
     pt.set(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]); const r = pt.distanceTo(ctr);
     dir.copy(pt).sub(ctr).normalize(); ray.set(ctr, dir);
@@ -383,6 +385,19 @@ function buildHead(pts, skin = [200, 160, 135]) {
   // smooth the band around the face edge so the skull blends into it
   const nb = Array.from({ length: last + 1 }, () => new Set());
   for (let t = 0; t < idx.length; t += 3) for (let k = 0; k < 3; k++) { nb[idx[t + k]].add(idx[t + (k + 1) % 3]); nb[idx[t + k]].add(idx[t + (k + 2) % 3]); }
+  // spread the face snap smoothly over the skull (harmonic blend of the move over ~12 rings),
+  // so the forehead and temples flow into the scanned face without a crease
+  {
+    const R = 12, ring = fixed.map(f => (f ? 0 : Infinity)); let fq = ring.map((h, i) => (h === 0 ? i : -1)).filter(i => i >= 0);
+    for (let h = 1; h <= R && fq.length; h++) { const nx = []; for (const i of fq) for (const n of nb[i]) if (ring[n] === Infinity) { ring[n] = h; nx.push(n); } fq = nx; }
+    const D = new Float32Array(P.length); for (let i = 0; i <= last; i++) if (fixed[i]) for (let k = 0; k < 3; k++) D[i * 3 + k] = P[i * 3 + k] - P0[i * 3 + k];
+    for (let it = 0; it < 60; it++) for (let i = 0; i <= last; i++) {
+      if (!(ring[i] > 0 && ring[i] < R)) continue;
+      let x = 0, y = 0, z = 0; for (const n of nb[i]) { x += D[n * 3]; y += D[n * 3 + 1]; z += D[n * 3 + 2]; }
+      const s = nb[i].size; D[i * 3] = x / s; D[i * 3 + 1] = y / s; D[i * 3 + 2] = z / s;
+    }
+    for (let i = 0; i <= last; i++) if (!fixed[i] && ring[i] < R) for (let k = 0; k < 3; k++) P[i * 3 + k] += D[i * 3 + k];
+  }
   // a 360° scan only colours the head (its carved shape runs larger than the real head)
   if (hull) { hull.yCut = pts[152][1] - fh * 0.38; seatFace(hull, pts); }
   // skull points under the face sink deeper the further they are from the face edge, so the face always covers them
