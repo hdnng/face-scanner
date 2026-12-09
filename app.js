@@ -363,22 +363,13 @@ function buildHead(pts, skin = [200, 160, 135]) {
   const face = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })); face.updateMatrixWorld();
   const ray = new THREE.Raycaster(), dir = new THREE.Vector3(), pt = new THREE.Vector3();
   const P = Array.from(warpTemplate(pts)), last = P.length / 3 - 1, idx = Array.from(TTRI);
-  // shape the cranium as a smooth dome of adult height (top of head to chin about 1.87 x nose bridge to chin):
-  // points above the brow are drawn toward an ellipsoid, fading out near the face and below the temples
+  // lower the crown to adult height (top of head to chin about 1.87 x nose bridge to chin) with a smooth
+  // quadratic squash that starts at the brow, so the template's round skull and forehead slope are kept
   {
-    const y0 = pts[10][1] - 0.015, want = pts[152][1] + 1.87 * (pts[168][1] - pts[152][1]);
-    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
-    for (let i = 0; i < P.length; i += 3) if (P[i + 1] > y0) { x0 = Math.min(x0, P[i]); x1 = Math.max(x1, P[i]); z0 = Math.min(z0, P[i + 2]); z1 = Math.max(z1, P[i + 2]); }
-    const c = [(x0 + x1) / 2, y0, (z0 + z1) / 2], rad = [(x1 - x0) / 2, Math.max(0.05, want - y0), (z1 - z0) / 2];
-    const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
-    for (let i = 0; i < P.length; i += 3) {
-      const p = [P[i], P[i + 1], P[i + 2]]; let w = ss(y0 - 0.035, y0 + 0.02, p[1]); if (!w) continue;
-      let near = Infinity; for (let j = 0; j < N; j++) near = Math.min(near, dist(pts[j], p));
-      w *= ss(0.004, 0.03, near);
-      w *= 1 - 0.85 * ss(c[2], c[2] + 0.75 * rad[2], p[2]); // keep the template's sloped forehead
-      const q = [0, 1, 2].map(k => (p[k] - c[k]) / rad[k]), l = Math.hypot(q[0], Math.max(q[1], 0), q[2]) || 1;
-      for (let k = 0; k < 3; k++) { const tgt = k === 1 && q[1] < 0 ? p[1] : c[k] + (p[k] - c[k]) / l; let v = (tgt - p[k]) * w * 0.9; if (k === 2 && p[2] > c[2]) v = Math.min(v, 0); P[i + k] = p[k] + v; }
-    }
+    const yb = pts[168][1], want = pts[152][1] + 1.87 * (pts[168][1] - pts[152][1]);
+    let top = -Infinity; for (let i = 1; i < P.length; i += 3) top = Math.max(top, P[i]);
+    const k = Math.min(Math.max(0, top - want), 0.45 * (top - yb)) / ((top - yb) * (top - yb));
+    for (let i = 1; i < P.length; i += 3) if (P[i] > yb) P[i] -= k * (P[i] - yb) * (P[i] - yb);
   }
   for (let i = 0; i <= last; i++) {
     pt.set(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]); const r = pt.distanceTo(ctr);
