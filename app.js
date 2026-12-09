@@ -325,7 +325,8 @@ function buildHead(pts, skin = [200, 160, 135]) {
   const a = fw * 0.6, b = fh * 0.66, d = fw * 0.8;
   const cz = (pts[234][2] + pts[454][2]) / 2 - 0.3 * d;
   const ctr = new THREE.Vector3((pts[234][0] + pts[454][0]) / 2, (pts[10][1] + pts[152][1]) / 2 + fh * 0.1, cz);
-  const R = 48, L = 72, P = [], fixed = [], dirs = [];
+  // a 360° scan has real detail at the back, so give it a finer mesh (K = 2 doubles the rings)
+  const K = hull ? 2 : 1, R = 48 * K, L = 72 * K, P = [], fixed = [], dirs = [];
   const face = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })); face.updateMatrixWorld();
   const ray = new THREE.Raycaster(), dir = new THREE.Vector3(), pt = new THREE.Vector3();
   const add = (th, ph) => {
@@ -355,20 +356,20 @@ function buildHead(pts, skin = [200, 160, 135]) {
       const d = [dirs[i * 3], dirs[i * 3 + 1], dirs[i * 3 + 2]];
       rr[i] = fixed[i] ? 0 : hullRadius(hull, c, d) || Math.hypot(P[i * 3] - c[0], P[i * 3 + 1] - c[1], P[i * 3 + 2] - c[2]);
     }
-    for (let it = 0; it < 10; it++) { const nr = rr.slice(); for (let i = 0; i <= last; i++) if (!fixed[i]) { let s = 0, k = 0; for (const n of nb[i]) if (!fixed[n]) { s += rr[n]; k++; } if (k) nr[i] = rr[i] * 0.5 + s / k * 0.5; } rr.set(nr); }
+    for (let it = 0; it < 6 * K * K; it++) { const nr = rr.slice(); for (let i = 0; i <= last; i++) if (!fixed[i]) { let s = 0, k = 0; for (const n of nb[i]) if (!fixed[n]) { s += rr[n]; k++; } if (k) nr[i] = rr[i] * 0.5 + s / k * 0.5; } rr.set(nr); }
     for (let i = 0; i <= last; i++) if (!fixed[i]) for (let k = 0; k < 3; k++) P[i * 3 + k] = c[k] + dirs[i * 3 + k] * rr[i];
   }
   // skull points under the face sink deeper the further they are from the face edge, so the face always covers them
   const deep = fixed.map(f => (f ? Infinity : 0)); let fr = deep.map((h, i) => (h === 0 ? i : -1)).filter(i => i >= 0);
   for (let h = 1; fr.length; h++) { const nx = []; for (const i of fr) for (const n of nb[i]) if (deep[n] === Infinity) { deep[n] = h; nx.push(n); } fr = nx; }
   for (let i = 0; i <= last; i++) if (fixed[i]) {
-    const m = Math.min(0.0006 + 0.004 * (deep[i] - 1), 0.02);
+    const m = Math.min(0.0006 + 0.004 / K * (deep[i] - 1), 0.02);
     for (let k = 0; k < 3; k++) P[i * 3 + k] -= dirs[i * 3 + k] * m;
   }
   const hop = fixed.map(f => (f ? 0 : Infinity)); let frontier = hop.map((h, i) => (h === 0 ? i : -1)).filter(i => i >= 0);
-  for (let h = 1; h <= 9 && frontier.length; h++) { const nx = []; for (const i of frontier) for (const n of nb[i]) if (hop[n] === Infinity) { hop[n] = h; nx.push(n); } frontier = nx; }
-  for (let it = 0; it < 40; it++) for (let i = 0; i <= last; i++) {
-    if (!(hop[i] > 0 && hop[i] <= 9)) continue;
+  for (let h = 1; h <= 9 * K && frontier.length; h++) { const nx = []; for (const i of frontier) for (const n of nb[i]) if (hop[n] === Infinity) { hop[n] = h; nx.push(n); } frontier = nx; }
+  for (let it = 0; it < 40 * K; it++) for (let i = 0; i <= last; i++) {
+    if (!(hop[i] > 0 && hop[i] <= 9 * K)) continue;
     let x = 0, y = 0, z = 0; for (const n of nb[i]) { x += P[n * 3]; y += P[n * 3 + 1]; z += P[n * 3 + 2]; }
     const k = nb[i].size, w = 0.5; P[i * 3] += (x / k - P[i * 3]) * w; P[i * 3 + 1] += (y / k - P[i * 3 + 1]) * w; P[i * 3 + 2] += (z / k - P[i * 3 + 2]) * w;
   }
@@ -380,9 +381,12 @@ function buildHead(pts, skin = [200, 160, 135]) {
   if (hull) {
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(P), 3)); g.setIndex(keep); g.computeVertexNormals();
     const nr = g.attributes.normal.array; col = new Float32Array(P.length); const tmp = new THREE.Color();
+    // the video is usually darker or tinted compared to the close face scan: scale its colours to match the face skin
+    const gain = hull.skin ? skin.map((v, k) => Math.min(1.8, Math.max(0.6, v / Math.max(hull.skin[k], 1)))) : [1, 1, 1];
     for (let i = 0; i <= last; i++) {
       let c = hullColor(hull, [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]], [nr[i * 3], nr[i * 3 + 1], nr[i * 3 + 2]]) || skin;
-      if (hop[i] <= 3) { const w = [1, 0.75, 0.45, 0.2][hop[i]]; c = c.map((v, k) => v * (1 - w) + skin[k] * w); }
+      c = c.map((v, k) => Math.min(255, v * gain[k]));
+      const hb = hop[i] / (4 * K); if (hb < 1) { const w = (1 - hb) * (1 - hb); c = c.map((v, k) => v * (1 - w) + skin[k] * w); }
       tmp.setRGB(c[0] / 255, c[1] / 255, c[2] / 255, THREE.SRGBColorSpace); col[i * 3] = tmp.r; col[i * 3 + 1] = tmp.g; col[i * 3 + 2] = tmp.b;
     }
   }
@@ -626,10 +630,19 @@ function solveHull(frames, W, H) {
   const sg = sgs < 0 ? -1 : 1;
   for (const f of frames) { const a = sg * f.ang * Math.PI / 180; f.c = Math.cos(a); f.s = Math.sin(a); f.kx = f.mw / W; f.ky = f.mh / H; }
   const X = median(fronts.map(f => (lmCentroid(f.lm, W, H)[0] - axisU) * mpp));
+  // skin colour of the face in the video, from the same points skinTone uses for the face scan
+  const cs = [];
+  for (const f of fronts) for (let i = 0; i < N; i++) {
+    if (BORDER_HOP[i] < 2 || BORDER_HOP[i] > 5 || CANON_V[i][1] > 2) continue;
+    const x = Math.round(f.lm[i].x * f.img.width), y = Math.round(f.lm[i].y * f.img.height);
+    if (x < 0 || y < 0 || x >= f.img.width || y >= f.img.height) continue;
+    const o = (y * f.img.width + x) * 4; cs.push([f.img.data[o], f.img.data[o + 1], f.img.data[o + 2]]);
+  }
+  const vskin = cs.length ? [0, 1, 2].map(k => median(cs.map(c => c[k]))) : null;
   const good = frames.filter(f => f.ok);
   if (good.length < frames.length * 0.4) return { err: 'mask' };
   console.log('360 solve', { dir, sg, axisU, X, mpp, frames: frames.length, used: good.length });
-  const hl = { frames: good, W, H, mpp, vRef, axisU, C: [X, 0, 0], thr: Math.max(2, Math.round(good.length * 0.07)), yCut: -1 };
+  const hl = { skin: vskin, frames: good, W, H, mpp, vRef, axisU, C: [X, 0, 0], thr: Math.max(2, Math.round(good.length * 0.07)), yCut: -1 };
   return hl;
 }
 // Depth of the face: put midline points (forehead, nose tip, lips, chin) on the front of the carved head.
