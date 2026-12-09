@@ -363,14 +363,26 @@ function buildHead(pts, skin = [200, 160, 135]) {
   const face = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })); face.updateMatrixWorld();
   const ray = new THREE.Raycaster(), dir = new THREE.Vector3(), pt = new THREE.Vector3();
   const P = Array.from(warpTemplate(pts)), last = P.length / 3 - 1, idx = Array.from(TTRI);
-  // lower the crown to adult height (top of head to chin about 1.95 x nose bridge to chin): above the brow the
-  // skull is scaled down evenly (a round skull stays round), easing in over 3 cm so there is no crease
+  // size the skull from the scanned face with adult proportions, so it is never bigger than the face calls for:
+  // skull breadth about 1.15 x cheekbone width, nose-bridge-to-back about 1.5 x cheekbone width, and the crown
+  // about 0.28 x (forehead top to chin) above the top of the scanned forehead. The face snap below pulls the face area back onto the scan.
   {
-    const yb = pts[168][1], want = pts[152][1] + 1.95 * (pts[168][1] - pts[152][1]), w = 0.03;
+    const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+    const biz = dist(pts[234], pts[454]), yb = pts[168][1], zf = pts[168][2], xc = (pts[234][0] + pts[454][0]) / 2;
+    const wv = []; for (let i = 0; i < P.length; i += 3) { const p = [P[i], P[i + 1], P[i + 2]]; let m = Infinity; for (let j = 0; j < N; j++) m = Math.min(m, dist(pts[j], p)); wv.push(0.6 + 0.4 * ss(0.008, 0.05, m)); }
+    let x0 = Infinity, x1 = -Infinity, zb = Infinity;
+    for (let i = 0; i < P.length; i += 3) { if (P[i + 1] > yb && P[i + 1] < yb + 0.07) { x0 = Math.min(x0, P[i]); x1 = Math.max(x1, P[i]); } if (P[i + 1] > yb - 0.03) zb = Math.min(zb, P[i + 2]); }
+    const sx = Math.min(1, Math.max(0.75, 1.15 * biz / (x1 - x0))), sz = Math.min(1, Math.max(0.75, 1.5 * biz / (zf - zb)));
+    for (let i = 0, v = 0; i < P.length; i += 3, v++) {
+      const w = wv[v]; P[i] = xc + (P[i] - xc) * (1 + (sx - 1) * w); P[i + 2] = zf + (P[i + 2] - zf) * (1 + (sz - 1) * w);
+    }
+    // crown: even scale above the brow (a round skull stays round), easing in over 3 cm so there is no crease
+    const want = pts[10][1] + 0.28 * (pts[10][1] - pts[152][1]), ew = 0.03;
     let top = -Infinity; for (let i = 1; i < P.length; i += 3) top = Math.max(top, P[i]);
-    const T = top - yb, f = Math.min(1, Math.max(0.8, (want - yb - w / 2) / (T - w / 2)));
+    const T = top - yb, f = Math.min(1, Math.max(0.6, (want - yb - ew / 2) / (T - ew / 2)));
     for (let i = 1; i < P.length; i += 3) { const d = P[i] - yb; if (d <= 0) continue;
-      P[i] = yb + (d < w ? d - (1 - f) * d * d / (2 * w) : w * (1 + f) / 2 + f * (d - w)); }
+      P[i] = yb + (d < ew ? d - (1 - f) * d * d / (2 * ew) : ew * (1 + f) / 2 + f * (d - ew)); }
+    window.__headDims = { sx, sz, f, biz, breadth: (x1 - x0) * sx, length: (zf - zb) * sz, topAboveForehead: want - pts[10][1] };
   }
   const P0 = P.slice();
   for (let i = 0; i <= last; i++) {
