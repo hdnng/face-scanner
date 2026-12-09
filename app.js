@@ -375,8 +375,9 @@ function buildHead(pts, skin = [200, 160, 135]) {
       const p = [P[i], P[i + 1], P[i + 2]]; let w = ss(y0 - 0.035, y0 + 0.02, p[1]); if (!w) continue;
       let near = Infinity; for (let j = 0; j < N; j++) near = Math.min(near, dist(pts[j], p));
       w *= ss(0.004, 0.03, near);
+      w *= 1 - 0.85 * ss(c[2], c[2] + 0.75 * rad[2], p[2]); // keep the template's sloped forehead
       const q = [0, 1, 2].map(k => (p[k] - c[k]) / rad[k]), l = Math.hypot(q[0], Math.max(q[1], 0), q[2]) || 1;
-      for (let k = 0; k < 3; k++) { const tgt = k === 1 && q[1] < 0 ? p[1] : c[k] + (p[k] - c[k]) / l; P[i + k] = p[k] + (tgt - p[k]) * w * 0.9; }
+      for (let k = 0; k < 3; k++) { const tgt = k === 1 && q[1] < 0 ? p[1] : c[k] + (p[k] - c[k]) / l; let v = (tgt - p[k]) * w * 0.9; if (k === 2 && p[2] > c[2]) v = Math.min(v, 0); P[i + k] = p[k] + v; }
     }
   }
   for (let i = 0; i <= last; i++) {
