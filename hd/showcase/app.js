@@ -108,51 +108,64 @@ function skin({ get, tex, art, anim, pens }) {
 /* ---------- the shirt: black silk, draped by a cloth simulation, with a soft collar, placket and buttons. Its light was baked in Blender; the sheen runs down the cloth and is made here, for each look ---------- */
 function shirt({ get, cman, cbuf }) {
   const g = geo([['position', get('s_pos'), 4], ['aN', get('s_nor'), 4], ['aKey', get('s_key'), 4], ['aRest', get('s_rest'), 4], ['aB', get('s_bind'), 4, false], ['aW', get('s_bw'), 4]], get('s_idx'));
+  /* the seams, measured where the cloth was cut (vS, Blender's axes: x across, y front to back, z up): armhole, shoulder seam, the yoke across the back, the placket's two rows of stitching, a chest pocket */
+  const Q = cman.meta.seam, f = x => Number(x).toFixed(5), SEAM = !Q ? 'float seamD(vec3 p){ return 1.; }' : `
+      float segD(vec2 q,vec2 a,vec2 b){ vec2 e=b-a; q-=a; return length(q-e*clamp(dot(q,e)/dot(e,e),0.,1.)); }
+      float seamD(vec3 p){ float ax=abs(p.x), sl=${f((Q.xsp - Q.xap) / (Q.zsp - Q.zap))}, xa=${f(Q.xap)}+(p.z-(${f(Q.zap)}))*sl;
+        float d=length(vec2((ax-xa)/sqrt(1.+sl*sl),max(${f(Q.zap)}-p.z,0.)));
+        if(ax<xa+.004){ d=min(d,length(vec2(p.y-${f(Q.yf)},max(${f(Q.zap + .06)}-p.z,0.)))); d=min(d,length(vec2(p.z-(${f(Q.zy)}),max(${f(Q.yb)}-p.y,0.)))); }
+        if(p.y<${f(Q.yfr)}){ d=min(d,length(vec2(min(abs(p.x-(${f(Q.xe)})),abs(p.x-${f(Q.xs)})),max(p.z-(${f(Q.zpl)}),0.))));
+          ${Q.pocket ? `if(p.x>0.){ vec2 q=p.xz, a=vec2(${f(Q.px0)},${f(Q.pz0)}), b=vec2(${f(Q.px1)},${f(Q.pz0)}), c=vec2(${f(Q.px0)},${f(Q.pz1)}), e=vec2(${f(Q.px1)},${f(Q.pz1)}), m=vec2(${f((Q.px0 + Q.px1) / 2)},${f(Q.pz1 - Q.pv)}), h=vec2(0.,${f(Q.ph)});
+            d=min(d,min(min(segD(q,a,b),segD(q,a-h,b-h)),min(min(segD(q,a,c),segD(q,b,e)),min(segD(q,c,m),segD(q,e,m))))); }` : ''} }
+        return d; }`;
   const sim = new THREE.DataTexture(new Float32Array(128 * 4), 128, 1, THREE.RGBAFormat, THREE.FloatType);
   const m = mat({ side: THREE.DoubleSide, uniforms: { tSim: { value: sim } },
-    vertexShader: `${UNPACK} precision highp sampler2D; uniform sampler2D tSim; in vec4 aN,aKey,aRest,aB,aW; out vec3 vP,vN,vK,vR; flat out float vId;
+    vertexShader: `${UNPACK} precision highp sampler2D; uniform sampler2D tSim; in vec4 aN,aKey,aRest,aB,aW; in vec3 aS; out vec3 vP,vN,vK,vR,vS; flat out float vId;
       vec3 moved(float i){ int k=int(i+.5); return texelFetch(tSim,ivec2(k%128,k/128),0).xyz; }                      // how far a point of the simulated cloth is from where it was draped
       void main(){ vN=normalize(aN.xyz+1e-5); vId=floor(aN.w*127./25.+.5); vP=unpackPos(position);
         if(vId<1.5) vP+=moved(aB.x)*aW.x+moved(aB.y)*aW.y+moved(aB.z)*aW.z+moved(aB.w)*aW.w;                                          // collar and buttons go with the cloth they sit on
         if(vId<1.5||vId>2.5) vP+=vN*uBreath*.0016*smoothstep(-.075,-.12,vP.y);                                        // (the cloth itself, id 2, is lifted by the chest it lies on)
-        vK=aKey.rgb; vR=aRest.rgb; gl_Position=projectionMatrix*modelViewMatrix*vec4(vP,1.); }`,
-    fragmentShader: `${COMMON} uniform vec4 uSilk; in vec3 vP,vN,vK,vR; flat in float vId; out vec4 o;
+        vK=aKey.rgb; vR=aRest.rgb; vS=aS*.8-.4; gl_Position=projectionMatrix*modelViewMatrix*vec4(vP,1.); }`,
+    fragmentShader: `${COMMON} uniform vec4 uSilk; in vec3 vP,vN,vK,vR,vS; flat in float vId; out vec4 o;
+      ${SEAM}
       // the sheen of silk: a soft streak that runs down the cloth (the threads go round the body), where the light and the eye meet
       float streak(vec3 n,vec3 v,vec3 l,vec3 t,float e){ vec3 h=normalize(l+v); float th=dot(t,h); return pow(max(1.-th*th,0.),e*.5)*smoothstep(-.05,.3,dot(n,l)); }
       float pen(vec3 p,vec3 dir,vec3 al,float w){ dir=normalize(dir); float s=dot(p,dir)/uHatch+(vnoise(p*75.)-.5)*1.1, id=floor(s), h=h31(vec3(id,dir.x*9.,3.)), f=fract(dot(p,normalize(al))/(uHatch*(9.+9.*h))+h*7.), a=max(fwidth(s),.03); float tp=smoothstep(0.,.30,f)*smoothstep(1.,.55,f); w*=(.65+.6*h)*mix(tp,1.,smoothstep(.42,.72,w)); float x=abs(fract(s)-.5)*2.; return w<=.02?0.:mix(smoothstep(1.-w-a*1.3,1.-w+a*1.3,x),w,smoothstep(.5,1.,a)); }
       void main(){
         if(vId>1.5&&vId<2.5&&vP.y<${cman.meta.zcut.toFixed(4)}) discard;                                    // the cloth hangs on below the bust's cut; it is drawn down to the cut
         vec3 n=normalize(vN); if(!gl_FrontFacing) n=-n; vec3 v=normalize(uEye-vP);
+        float seam=0.; if(vId>1.5&&vId<2.5){ float d=seamD(vS), a=max(.0009,fwidth(d)*.8), k=d/a; seam=exp(-k*k)*smoothstep(.006,.003,a);               // a seam: a narrow groove the cloth dips into, sewn where the pattern says
+          vec3 px=dFdx(vP), py=dFdy(vP), gr=(dFdx(d)*cross(py,n)+dFdy(d)*cross(n,px))/(dot(px,cross(py,n))+1e-12); float gl=length(gr); if(gl>1e-4) n=normalize(n-gr/gl*min(gl,1.5)*1.1*k*exp(-k*k)*step(a,.0010)); }
         vec3 q=vP*vec3(60.,24.,60.); n=normalize(n+vec3(vnoise(q)-.5,0.,vnoise(q+17.)-.5)*.06);          // the folds are in the cloth itself now (simulated); only a faint unevenness of the weave here
         vec3 t=normalize(cross(vec3(0.,1.,0.),n)+vec3(1e-4,0.,0.)), K=unpackLight(vK), R=unpackLight(vR); float vis=smoothstep(.006,.10,K.g), fr=pow(1.-max(dot(n,v),0.),4.);
         bool button=vId>.5&&vId<1.5, gap=vId>2.5&&vId<3.5;
         float s=0., g=0.; for(int i=0;i<4;i++){ vec3 l=normalize(LP[i]-vP); float w=i==0?vis:.35+.65*vis; s+=LC[i].g*streak(n,v,l,t,button?400.:uSilk.w)*w; g+=LC[i].g*ggx(n,v,l,button?.22:.20)*w; }
-        float shine=clamp(s*.55+g*.9+fr*.25*(.4+.6*vis),0.,1.)*(gap?0.:1.);           // 0 matt black .. 1 the brightest sheen; the looks draw it each in their own way
+        float shine=clamp(s*.55+g*.9+fr*.25*(.4+.6*vis),0.,1.)*(gap?0.:1.)*(1.-.55*seam);           // 0 matt black .. 1 the brightest sheen; the looks draw it each in their own way
         if(uData>3.5){                                                                // pen and ink: black, the sheen left as white strokes
           float w=clamp(shine*1.15-.10,0.,.75); float ink=pen(vP,vec3(.95,.12,.30),vec3(-.12,.99,0.),w); ink=max(ink,pen(vP,vec3(.70,.10,-.70),vec3(-.10,.99,0.),clamp(w-.35,0.,.5)));
-          o=vec4(mix(vec3(.03),vec3(.985),ink*(gap?0.:1.)),1.); return; }
+          ink=max(ink,smoothstep(.35,.65,seam)*.9); o=vec4(mix(vec3(.03),vec3(.985),ink*(gap?0.:1.)),1.); return; }
         if(uData>2.5){                                                                // anime: two flat tones of blue-black, one band of sheen, a lighter edge
           float tt=sqrt(max(R.g*.30+K.g,0.)/2.56)-.05*smoothstep(.2,-.6,n.x), w=max(fwidth(tt),.006), hw=max(fwidth(shine),.01); vec3 A=button?vec3(.16,.16,.22):vec3(.115,.118,.165);
-          vec3 c=mix(A,A*vec3(.60,.60,.70),1.-smoothstep(.20-w,.20+w,tt)); c=mix(c,vec3(.30,.32,.47),smoothstep(.50-hw,.50+hw,shine)); c=mix(c,vec3(.52,.55,.72),smoothstep(.78-hw,.78+hw,shine)); if(gap) c=vec3(.05,.05,.08);
+          vec3 c=mix(A,A*vec3(.60,.60,.70),1.-smoothstep(.20-w,.20+w,tt)); c=mix(c,vec3(.30,.32,.47),smoothstep(.50-hw,.50+hw,shine)); c=mix(c,vec3(.52,.55,.72),smoothstep(.78-hw,.78+hw,shine)); c=mix(c,vec3(.045,.045,.07),seam*.85); if(gap) c=vec3(.05,.05,.08);
           o=vec4(c,1.); return; }
         if(uData>1.5){                                                                // painted: blue-black cloth in bands, a cool sheen and the two rims of the head
           float wob=vnoise(vP*vec3(70.,40.,70.))*.6+vnoise(vP*vec3(200.,120.,200.))*.4-.5, tt=sqrt(max(R.g*.42+K.g,0.)/2.56)+wob*.04, sd=dot(n,normalize(cross(vec3(0.,1.,0.),v)));
           vec3 A=vec3(.052,.062,.080); vec3 c=mix(A*.55,A,smoothstep(.12,.26,tt)); c=mix(c,A*1.45*mix(uShT,uKeyT,.6),smoothstep(.30,.44,tt));
           c=mix(c,vec3(.17,.19,.22)*uKeyT,smoothstep(.32,.40,shine+wob*.08)); c=mix(c,vec3(.30,.32,.34)*uKeyT,smoothstep(.62,.70,shine+wob*.08)); c*=uHairT;
-          float edge=smoothstep(.78,.86,1.-max(dot(n,v),0.)+wob*.05)*smoothstep(-.4,.2,n.y); c=mix(c,uRimR*.85,edge*smoothstep(.4,.7,sd)*.75); c=mix(c,uRimL,edge*smoothstep(.4,.7,-sd)*.75); if(gap) c=vec3(.012,.015,.02);
+          float edge=smoothstep(.78,.86,1.-max(dot(n,v),0.)+wob*.05)*smoothstep(-.4,.2,n.y); c=mix(c,uRimR*.85,edge*smoothstep(.4,.7,sd)*.75); c=mix(c,uRimL,edge*smoothstep(.4,.7,-sd)*.75); c*=1.-.6*seam; if(gap) c=vec3(.012,.015,.02);
           o=vec4(clamp(c,0.,1.),1.); return; }
         if(uData>.5){ o=vec4(clamp((shine-.12)*1.15,0.,1.),1.,1.,1.); return; }                               // plain facts: drawn like hair, black with its shine
         vec3 base=gap?vec3(0.):button?vec3(.030,.030,.034):vec3(.012,.012,.014);
-        vec3 c=base*(K+R)+vec3(.94,.95,1.)*(s*(button?.05:uSilk.x)+g*(button?.9:uSilk.y))+vec3(1.,1.04,1.16)*uSilk.z*fr*(.35+.65*vis)*(gap?0.:1.);
+        vec3 c=base*(K+R)*(1.-.7*seam)+vec3(.94,.95,1.)*(s*(button?.05:uSilk.x)+g*(button?.9:uSilk.y))+vec3(1.,1.04,1.16)*uSilk.z*fr*(.35+.65*vis)*(gap?0.:1.);
         if(uLamp.w>0.){ vec3 l=uLamp.xyz-vP; float d2=dot(l,l); l/=sqrt(d2); c+=uLamp.w*(base*max(dot(n,l),0.)+.08*streak(n,v,l,t,70.)+ggx(n,v,l,.45)*.5)*.1/(d2+.06); }
         o=vec4(c,1.); }` });
   const mesh = new THREE.Mesh(g, m); mesh.renderOrder = -2;
   /* the cloth: simulated in a worker (cloth.js), which is sent the head's pose each frame and sends back the surface to draw */
-  const grp = new THREE.Group(); grp.add(mesh); const W = new Worker(new URL('./cloth.js?v=9', import.meta.url), { type: 'module' }); let bufs = null, busy = false, last = null, wait = 0, cm = null; const st = { ms: 0, sub: 0, W };
+  const grp = new THREE.Group(); grp.add(mesh); const W = new Worker(new URL('./cloth.js?v=10', import.meta.url), { type: 'module' }); let bufs = null, busy = false, last = null, wait = 0, cm = null; const st = { ms: 0, sub: 0, W };
   const ready = new Promise((ok, bad) => { W.onerror = e => bad(new Error('cloth: ' + e.message));
     W.onmessage = e => { const d = e.data;
       if (d.ready) { const nr = d.nr, P = new Float32Array(nr * 3), N = new Float32Array(nr * 4).fill(2 * 25 / 127), put = (pos, nor) => { for (let k = 0; k < nr * 3; k += 3) { P[k] = (pos[k] + .3) / .6; P[k + 1] = (pos[k + 1] + .5) / .8; P[k + 2] = (pos[k + 2] + .3) / .6; } for (let i = 0; i < nr; i++) { N[i * 4] = nor[i * 3]; N[i * 4 + 1] = nor[i * 3 + 1]; N[i * 4 + 2] = nor[i * 3 + 2]; } };
-        const cg = geo([['position', P, 3, false], ['aN', N, 4, false], ['aKey', d.key, 4], ['aRest', d.light, 4]], d.index); cg.attributes.position.setUsage(THREE.DynamicDrawUsage); cg.attributes.aN.setUsage(THREE.DynamicDrawUsage);
+        const cg = geo([['position', P, 3, false], ['aN', N, 4, false], ['aKey', d.key, 4], ['aRest', d.light, 4], ...(d.seam ? [['aS', d.seam, 4]] : [])], d.index); cg.attributes.position.setUsage(THREE.DynamicDrawUsage); cg.attributes.aN.setUsage(THREE.DynamicDrawUsage);
         sim.image = { data: new Float32Array(d.tw * d.th * 4), width: d.tw, height: d.th }; const show = (pos, nor, disp) => { put(pos, nor); cg.attributes.position.needsUpdate = cg.attributes.aN.needsUpdate = true; sim.image.data.set(disp); sim.needsUpdate = true; };
         show(d.rpos, d.rnor, d.disp); cm = new THREE.Mesh(cg, m); cm.renderOrder = -2; cm.frustumCulled = false; grp.add(cm); bufs = { pos: new Float32Array(nr * 3), nor: new Float32Array(nr * 3), disp: new Float32Array(d.tw * d.th * 4) }; st.show = show; ok(); return; }
       if (d.pos) { st.show(d.pos, d.nor, d.disp); bufs = { pos: d.pos, nor: d.nor, disp: d.disp }; busy = false; st.ms = d.ms; st.sub = d.sub; }

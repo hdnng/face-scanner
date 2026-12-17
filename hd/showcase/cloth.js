@@ -8,7 +8,7 @@ export class Cloth {
   constructor(man, buf, pivot) {
     const T = { float32: Float32Array, uint16: Uint16Array, uint8: Uint8Array, uint32: Uint32Array }, get = k => new T[man[k].t](buf, man[k].off, man[k].n), M = man.meta;
     Object.assign(this, { n: M.nv, ne: M.ne, nf: M.nf, pivot, zcut: M.zcut, g0: M.g0, gs: M.gs, gn: M.gn });
-    for (const k of ['rest', 'pin', 'edge', 'eface', 'bnd', 'fptr', 'fidx', 'fedge', 'tri', 'pair', 'pairn', 'button', 'key', 'light']) this[k] = get(k);
+    for (const k of ['rest', 'pin', 'edge', 'eface', 'bnd', 'fptr', 'fidx', 'fedge', 'tri', 'pair', 'pairn', 'button', 'key', 'light']) this[k] = get(k); this.seam = man.seam ? get('seam') : null;
     const sd = get('sdf'); this.sdf = new Float32Array(sd.length); for (let i = 0; i < sd.length; i++) this.sdf[i] = M.sd0 + sd[i] * M.sds;
     const n = this.n, R = this.rest;
     /* what the cloth is: weight of silk charmeuse, how easily it shears and bends (compliance, m/N), friction on skin, the air's drag */
@@ -193,7 +193,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
     if (m.init) {
       c = new Cloth(m.man, m.buf, m.pivot); Object.assign(c.P, m.P || {}); c.reset(m.pose);
       const on = c.P.on; c.P.on = false; for (let i = 0; i < 180; i++) c.step(1 / 60, m.pose, m.pose); c.hold(); c.P.on = on; c.time = 0; c.ms = 0; c.surface();       // let it fall into place before it is shown
-      self.postMessage({ ready: true, n: c.n, nr: c.nr, tw: c.tw, th: c.th, index: c.index, key: c.key, light: c.light, zcut: c.zcut, rpos: c.rpos, rnor: c.rnor, disp: c.disp }); return;
+      self.postMessage({ ready: true, n: c.n, nr: c.nr, tw: c.tw, th: c.th, index: c.index, key: c.key, light: c.light, seam: c.seam, zcut: c.zcut, rpos: c.rpos, rnor: c.rnor, disp: c.disp }); return;
     }
     if (m.P) Object.assign(c.P, m.P);
     if (m.reset) c.reset(m.reset);
