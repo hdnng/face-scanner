@@ -43,15 +43,15 @@ function mat(o) {
 
 /* ---------- load ---------- */
 async function load() {
-  const man = await (await fetch('../bust.json')).json();
-  const r = await fetch('../bust.bin'); if (!r.ok) throw new Error('bust.bin ' + r.status);
+  const man = await (await fetch('../bust.json?v=12')).json();
+  const r = await fetch('../bust.bin?v=12'); if (!r.ok) throw new Error('bust.bin ' + r.status);
   const total = +r.headers.get('content-length') || 12.9e6, rd = r.body.getReader(), chunks = []; let got = 0;
   for (;;) { const { done, value } = await rd.read(); if (done) break; chunks.push(value); got += value.length; $('lbar').style.width = Math.min(100, got / total * 100) + '%'; }
   const buf = new Uint8Array(got); let o = 0; for (const c of chunks) { buf.set(c, o); o += c.length; }
   const T = { uint16: Uint16Array, int8: Int8Array, uint8: Uint8Array, uint32: Uint32Array };
   const get = k => new T[man[k].t](buf.buffer, man[k].off, man[k].n);
   const tl = new THREE.TextureLoader(), [tex, art, anim, pens] = await Promise.all(['skin', 'skin_art', 'skin_anime', 'skin_ink'].map(f => tl.loadAsync(`../${f}.jpg`))); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = art.anisotropy = anim.anisotropy = pens.anisotropy = 8;
-  const cman = await (await fetch('../cloth.json?v=11')).json(), cr = await fetch('../cloth.bin'); if (!cr.ok) throw new Error('cloth.bin ' + cr.status); const cbuf = await cr.arrayBuffer();
+  const cman = await (await fetch('../cloth.json?v=12')).json(), cr = await fetch('../cloth.bin?v=12'); if (!cr.ok) throw new Error('cloth.bin ' + cr.status); const cbuf = await cr.arrayBuffer();
   return { man, get, tex, art, anim, pens, cman, cbuf };
 }
 const geo = (A, idx) => { const g = new THREE.BufferGeometry(); for (const [k, a, n, norm = true] of A) g.setAttribute(k, new THREE.BufferAttribute(a, n, norm)); g.setIndex(new THREE.BufferAttribute(idx, 1)); g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), .4); return g; };
@@ -109,24 +109,25 @@ function skin({ get, tex, art, anim, pens }) {
 function shirt({ get, cman, cbuf }) {
   const g = geo([['position', get('s_pos'), 4], ['aN', get('s_nor'), 4], ['aKey', get('s_key'), 4], ['aRest', get('s_rest'), 4], ['aB', get('s_bind'), 4, false], ['aW', get('s_bw'), 4]], get('s_idx'));
   /* the seams, measured where the cloth was cut (vS, Blender's axes: x across, y front to back, z up): armhole, shoulder seam, the yoke across the back, the placket's two rows of stitching, a chest pocket */
-  const Q = cman.meta.seam, f = x => Number(x).toFixed(5), SEAM = !Q ? 'float seamD(vec3 p){ return 1.; }' : `
+  const Q = cman.meta.seam, f = x => Number(x).toFixed(5), SEAM = !Q ? 'float seamD(vec3 p,float e){ return 1.; }' : `
       float segD(vec2 q,vec2 a,vec2 b){ vec2 e=b-a; q-=a; return length(q-e*clamp(dot(q,e)/dot(e,e),0.,1.)); }
-      float seamD(vec3 p){ float ax=abs(p.x), sl=${f((Q.xsp - Q.xap) / (Q.zsp - Q.zap))}, xa=${f(Q.xap)}+(p.z-(${f(Q.zap)}))*sl;
+      float seamD(vec3 p,float e){ float ax=abs(p.x), sl=${f((Q.xsp - Q.xap) / (Q.zsp - Q.zap))}, xa=${f(Q.xap)}+(p.z-(${f(Q.zap)}))*sl;
         float d=length(vec2((ax-xa)/sqrt(1.+sl*sl),max(${f(Q.zap)}-p.z,0.)));
         if(ax<xa+.004){ d=min(d,length(vec2(p.y-${f(Q.yf)},max(${f(Q.zap + .06)}-p.z,0.)))); d=min(d,length(vec2(p.z-(${f(Q.zy)}),max(${f(Q.yb)}-p.y,0.)))); }
-        if(p.y<${f(Q.yfr)}){ d=min(d,length(vec2(min(abs(p.x-(${f(Q.xe)})),abs(p.x-${f(Q.xs)})),max(p.z-(${f(Q.zpl)}),0.))));
+        ${Q.edge ? 'd=min(d,min(min(abs(e-.005),abs(e-.032)),abs(e-.075)));                      // e: how far from its own front edge (the under front counts down from .1): the placket\'s two rows on the upper front, one row on the under one, all the way up to the collar' : ''}
+        if(p.y<${f(Q.yfr)}){ ${Q.edge ? '' : `d=min(d,length(vec2(min(abs(p.x-(${f(Q.xe)})),abs(p.x-${f(Q.xs)})),max(p.z-(${f(Q.zpl)}),0.))));`}
           ${Q.pocket ? `if(p.x>0.){ vec2 q=p.xz, a=vec2(${f(Q.px0)},${f(Q.pz0)}), b=vec2(${f(Q.px1)},${f(Q.pz0)}), c=vec2(${f(Q.px0)},${f(Q.pz1)}), e=vec2(${f(Q.px1)},${f(Q.pz1)}), m=vec2(${f((Q.px0 + Q.px1) / 2)},${f(Q.pz1 - Q.pv)}), h=vec2(0.,${f(Q.ph)});
             d=min(d,min(min(segD(q,a,b),segD(q,a-h,b-h)),min(min(segD(q,a,c),segD(q,b,e)),min(segD(q,c,m),segD(q,e,m))))); }` : ''} }
         return d; }`;
   const sim = new THREE.DataTexture(new Float32Array(128 * 4), 128, 1, THREE.RGBAFormat, THREE.FloatType);
   const m = mat({ side: THREE.DoubleSide, uniforms: { tSim: { value: sim } },
-    vertexShader: `${UNPACK} precision highp sampler2D; uniform sampler2D tSim; in vec4 aN,aKey,aRest,aB,aW; in vec3 aS; out vec3 vP,vN,vK,vR,vS; flat out float vId;
+    vertexShader: `${UNPACK} precision highp sampler2D; uniform sampler2D tSim; in vec4 aN,aKey,aRest,aB,aW,aS; out vec3 vP,vN,vK,vR,vS; out float vE; flat out float vId;
       vec3 moved(float i){ int k=int(i+.5); return texelFetch(tSim,ivec2(k%128,k/128),0).xyz; }                      // how far a point of the simulated cloth is from where it was draped
       void main(){ vN=normalize(aN.xyz+1e-5); vId=floor(aN.w*127./25.+.5); vP=unpackPos(position);
         if(vId<1.5) vP+=moved(aB.x)*aW.x+moved(aB.y)*aW.y+moved(aB.z)*aW.z+moved(aB.w)*aW.w;                                          // collar and buttons go with the cloth they sit on
         if(vId<1.5||vId>2.5) vP+=vN*uBreath*.0016*smoothstep(-.075,-.12,vP.y);                                        // (the cloth itself, id 2, is lifted by the chest it lies on)
-        vK=aKey.rgb; vR=aRest.rgb; vS=aS*.8-.4; gl_Position=projectionMatrix*modelViewMatrix*vec4(vP,1.); }`,
-    fragmentShader: `${COMMON} uniform vec4 uSilk; in vec3 vP,vN,vK,vR,vS; flat in float vId; out vec4 o;
+        vK=aKey.rgb; vR=aRest.rgb; vS=aS.xyz*.8-.4; vE=aS.w*.1; gl_Position=projectionMatrix*modelViewMatrix*vec4(vP,1.); }`,
+    fragmentShader: `${COMMON} uniform vec4 uSilk; in vec3 vP,vN,vK,vR,vS; in float vE; flat in float vId; out vec4 o;
       ${SEAM}
       // the sheen of silk: a soft streak that runs down the cloth (the threads go round the body), where the light and the eye meet
       float streak(vec3 n,vec3 v,vec3 l,vec3 t,float e){ vec3 h=normalize(l+v); float th=dot(t,h); return pow(max(1.-th*th,0.),e*.5)*smoothstep(-.05,.3,dot(n,l)); }
@@ -134,7 +135,7 @@ function shirt({ get, cman, cbuf }) {
       void main(){
         if(vId>1.5&&vId<2.5&&vP.y<${cman.meta.zcut.toFixed(4)}) discard;                                    // the cloth hangs on below the bust's cut; it is drawn down to the cut
         vec3 n=normalize(vN); if(!gl_FrontFacing) n=-n; vec3 v=normalize(uEye-vP);
-        float seam=0.; if(vId>1.5&&vId<2.5){ float d=seamD(vS), a=max(.0009,fwidth(d)*.8), k=d/a; seam=exp(-k*k)*smoothstep(.006,.003,a);               // a seam: a narrow groove the cloth dips into, sewn where the pattern says
+        float seam=0.; if(vId>1.5&&vId<2.5){ float d=seamD(vS,vE), a=max(.0009,fwidth(d)*.8), k=d/a; seam=exp(-k*k)*smoothstep(.006,.003,a);               // a seam: a narrow groove the cloth dips into, sewn where the pattern says
           vec3 px=dFdx(vP), py=dFdy(vP), gr=(dFdx(d)*cross(py,n)+dFdy(d)*cross(n,px))/(dot(px,cross(py,n))+1e-12); float gl=length(gr); if(gl>1e-4) n=normalize(n-gr/gl*min(gl,1.5)*1.1*k*exp(-k*k)*step(a,.0010)); }
         vec3 q=vP*vec3(60.,24.,60.); n=normalize(n+vec3(vnoise(q)-.5,0.,vnoise(q+17.)-.5)*.06);          // the folds are in the cloth itself now (simulated); only a faint unevenness of the weave here
         vec3 t=normalize(cross(vec3(0.,1.,0.),n)+vec3(1e-4,0.,0.)), K=unpackLight(vK), R=unpackLight(vR); float vis=smoothstep(.006,.10,K.g), fr=pow(1.-max(dot(n,v),0.),4.);
@@ -161,7 +162,7 @@ function shirt({ get, cman, cbuf }) {
         o=vec4(c,1.); }` });
   const mesh = new THREE.Mesh(g, m); mesh.renderOrder = -2;
   /* the cloth: simulated in a worker (cloth.js), which is sent the head's pose each frame and sends back the surface to draw */
-  const grp = new THREE.Group(); grp.add(mesh); const W = new Worker(new URL('./cloth.js?v=10', import.meta.url), { type: 'module' }); let bufs = null, busy = false, last = null, wait = 0, cm = null; const st = { ms: 0, sub: 0, W };
+  const grp = new THREE.Group(); grp.add(mesh); const W = new Worker(new URL('./cloth.js?v=12', import.meta.url), { type: 'module' }); let bufs = null, busy = false, last = null, wait = 0, cm = null; const st = { ms: 0, sub: 0, W };
   const ready = new Promise((ok, bad) => { W.onerror = e => bad(new Error('cloth: ' + e.message));
     W.onmessage = e => { const d = e.data;
       if (d.ready) { const nr = d.nr, P = new Float32Array(nr * 3), N = new Float32Array(nr * 4).fill(2 * 25 / 127), put = (pos, nor) => { for (let k = 0; k < nr * 3; k += 3) { P[k] = (pos[k] + .3) / .6; P[k + 1] = (pos[k + 1] + .5) / .8; P[k + 2] = (pos[k + 2] + .3) / .6; } for (let i = 0; i < nr; i++) { N[i * 4] = nor[i * 3]; N[i * 4 + 1] = nor[i * 3 + 1]; N[i * 4 + 2] = nor[i * 3 + 2]; } };
