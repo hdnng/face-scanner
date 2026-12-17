@@ -148,7 +148,7 @@ function shirt({ get, cman, cbuf }) {
         o=vec4(c,1.); }` });
   const mesh = new THREE.Mesh(g, m); mesh.renderOrder = -2;
   /* the cloth: simulated in a worker (cloth.js), which is sent the head's pose each frame and sends back the surface to draw */
-  const grp = new THREE.Group(); grp.add(mesh); const W = new Worker(new URL('./cloth.js?v=8', import.meta.url), { type: 'module' }); let bufs = null, busy = false, last = null, wait = 0, cm = null; const st = { ms: 0, sub: 0, W };
+  const grp = new THREE.Group(); grp.add(mesh); const W = new Worker(new URL('./cloth.js?v=9', import.meta.url), { type: 'module' }); let bufs = null, busy = false, last = null, wait = 0, cm = null; const st = { ms: 0, sub: 0, W };
   const ready = new Promise((ok, bad) => { W.onerror = e => bad(new Error('cloth: ' + e.message));
     W.onmessage = e => { const d = e.data;
       if (d.ready) { const nr = d.nr, P = new Float32Array(nr * 3), N = new Float32Array(nr * 4).fill(2 * 25 / 127), put = (pos, nor) => { for (let k = 0; k < nr * 3; k += 3) { P[k] = (pos[k] + .3) / .6; P[k + 1] = (pos[k + 1] + .5) / .8; P[k + 2] = (pos[k + 2] + .3) / .6; } for (let i = 0; i < nr; i++) { N[i * 4] = nor[i * 3]; N[i * 4 + 1] = nor[i * 3 + 1]; N[i * 4 + 2] = nor[i * 3 + 2]; } };
