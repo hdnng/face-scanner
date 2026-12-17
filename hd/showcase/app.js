@@ -51,7 +51,7 @@ async function load() {
   const T = { uint16: Uint16Array, int8: Int8Array, uint8: Uint8Array, uint32: Uint32Array };
   const get = k => new T[man[k].t](buf.buffer, man[k].off, man[k].n);
   const tl = new THREE.TextureLoader(), [tex, art, anim, pens] = await Promise.all(['skin', 'skin_art', 'skin_anime', 'skin_ink'].map(f => tl.loadAsync(`../${f}.jpg`))); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = art.anisotropy = anim.anisotropy = pens.anisotropy = 8;
-  const cman = await (await fetch('../cloth.json')).json(), cr = await fetch('../cloth.bin'); if (!cr.ok) throw new Error('cloth.bin ' + cr.status); const cbuf = await cr.arrayBuffer();
+  const cman = await (await fetch('../cloth.json?v=11')).json(), cr = await fetch('../cloth.bin'); if (!cr.ok) throw new Error('cloth.bin ' + cr.status); const cbuf = await cr.arrayBuffer();
   return { man, get, tex, art, anim, pens, cman, cbuf };
 }
 const geo = (A, idx) => { const g = new THREE.BufferGeometry(); for (const [k, a, n, norm = true] of A) g.setAttribute(k, new THREE.BufferAttribute(a, n, norm)); g.setIndex(new THREE.BufferAttribute(idx, 1)); g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), .4); return g; };
